@@ -409,6 +409,8 @@ namespace OurTaiko
         {
             StopPreview();
             bgm.StopAudio(); preview.StopAudio();
+            // A song decided on is played, here or once its room starts it.
+            if (Manager.Phase != State.Decided) Online.OnlineManager.Instance?.DropAhead();
         }
 
         void Update()
@@ -537,8 +539,16 @@ namespace OurTaiko
         {
             movedAt = Now;
             CancelSwipe();
-            if (Manager.Phase == State.CourseSelect) EnterCourseSelect();
-            else if (Manager.Phase == State.Browsing && previous != State.Browsing) ExitCourseSelect();
+            if (Manager.Phase == State.CourseSelect)
+            {
+                EnterCourseSelect();
+                Online.OnlineManager.Instance?.DownloadAhead(Manager.FocusedSong);
+            }
+            else if (Manager.Phase == State.Browsing && previous != State.Browsing)
+            {
+                ExitCourseSelect();
+                Online.OnlineManager.Instance?.DropAhead();
+            }
         }
 
         void OnUraToggled()

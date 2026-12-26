@@ -63,6 +63,8 @@ namespace OurTaiko.Online
         /// </summary>
         public double MovieOffset;
         public string MoviePath;
+        /// <summary>The chart has a background movie, as PrepareAsync found, wanted or not.</summary>
+        public bool HasMovie;
         /// <summary>The cached lyric file once PrepareAsync has downloaded it (null as MoviePath is).</summary>
         public LyricSource Lyrics;
         /// <summary>The cached background picture (BGIMAGE, a WebP) once PrepareAsync has downloaded it (null as MoviePath is).</summary>

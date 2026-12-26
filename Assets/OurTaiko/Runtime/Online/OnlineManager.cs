@@ -125,6 +125,7 @@ namespace OurTaiko.Online
             if (Instance != this) return;
             L10n.LanguageChanged -= NameFolders;
             if (SettingManager.Instance != null) SettingManager.Instance.Changed -= FollowServerLine;
+            ahead.Drop();
             Client?.Dispose();
             ClearSongs();
             Instance = null;
@@ -804,6 +805,7 @@ namespace OurTaiko.Online
         /// </summary>
         void UseCache(string root, string databasePath = null)
         {
+            ahead.Drop();
             Client?.Dispose();
             ClearSongs();
             builtInEndpoints.Clear();
@@ -1098,6 +1100,27 @@ namespace OurTaiko.Online
 
         public bool IsOnline(SongDefinition song) => song != null && charts.ContainsKey(song);
         public OnlineChart ChartOf(SongDefinition song) => song != null && charts.TryGetValue(song, out var chart) ? chart : null;
+
+        readonly AheadDownload ahead = new AheadDownload();
+
+        /// <summary>The song's course is being picked: a server's song is downloaded meanwhile, for DownloadOf.</summary>
+        public void DownloadAhead(SongDefinition song)
+        {
+            if (!IsOnline(song)) { ahead.Drop(); return; }
+            var display = SettingManager.EnsureInstance().Settings.display;
+            ahead.Start(Client, ChartOf(song), display.lyrics, display.backgroundImage);
+        }
+
+        /// <summary>The song was left unplayed, or its files are about to go.</summary>
+        public void DropAhead() => ahead.Drop();
+
+        /// <summary>The download of a server's song to be played now, which goes on from the one made ahead.</summary>
+        /// <param name="backdrop">Whether its BGMOVIE and BGIMAGE may be fetched, each as its setting says.</param>
+        public ChartDownload DownloadOf(SongDefinition song, bool backdrop)
+        {
+            var display = SettingManager.EnsureInstance().Settings.display;
+            return ahead.Take(Client, ChartOf(song), backdrop && display.backgroundMovie, display.lyrics, backdrop && display.backgroundImage);
+        }
 
         /// <summary>After a download: the song plays the verified copy (the chart may be a newer version).</summary>
         public void SetPrepared(SongDefinition song, OnlineChart chart, string playableTja, AudioClip music)

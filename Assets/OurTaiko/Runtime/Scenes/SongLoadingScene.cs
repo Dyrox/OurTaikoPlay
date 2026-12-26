@@ -24,12 +24,12 @@ namespace OurTaiko
         public bool IsLoaded { get; private set; }
         /// <summary>Set when an online download failed or was cancelled; the scene then returns instead of playing.</summary>
         public string Error { get; private set; }
-        CancellationTokenSource downloadCancellation;
+        ChartDownload download;
         /// <summary>A remote play's line to the room; null for any other play.</summary>
         Remote.IRemoteLink remote;
         /// <summary>The remote round came to nothing while this loads: whatever is under way is dropped and no failure is shown.</summary>
         bool GivenUp => remote != null && remote.Abandoned;
-        void OnDisable() => downloadCancellation?.Cancel();
+        void OnDisable() => download?.Cancel();
 
         IEnumerator Start()
         {
@@ -317,7 +317,8 @@ namespace OurTaiko
         }
 
         /// <summary>
-        /// Downloads and verifies a server's song with its progress on the cover, then points the
+        /// Downloads and verifies a server's song, or what song select has not downloaded of it yet
+        /// (OnlineManager.DownloadAhead), with its progress on the cover, then points the
         /// song at the files that came. Error is set when it fails or Back cancels it.
         /// </summary>
         /// <param name="titleSong">The curtain shows the downloaded song's title (a course keeps its own).</param>
@@ -327,21 +328,17 @@ namespace OurTaiko
         /// </param>
         IEnumerator Download(SceneSwitcher switcher, OnlineManager online, SongDefinition song, bool titleSong = true, bool backdrop = true)
         {
-            var cancel = downloadCancellation = new CancellationTokenSource();
-            DownloadProgress latest = null;
-            var display = SettingManager.EnsureInstance().Settings.display;
-            var task = online.Client.PrepareAsync(online.ChartOf(song), cancel.Token, progress => Volatile.Write(ref latest, progress),
-                backdrop && display.backgroundMovie, display.lyrics, backdrop && display.backgroundImage);
+            download = online.DownloadOf(song, backdrop);
+            var task = download.Task;
             while (!task.IsCompleted)
             {
                 // The parked curtain blocks scene input, so Back is read directly.
-                if (GivenUp || InputManager.GetKeyDown(InputKey.Back)) cancel.Cancel();
-                var progress = Volatile.Read(ref latest);
+                if (GivenUp || InputManager.GetKeyDown(InputKey.Back)) download.Cancel();
+                var progress = download.Progress;
                 if (progress != null) switcher.SetCoverStatus(Describe(progress), Color.white);
                 yield return null;
             }
-            downloadCancellation = null;
-            cancel.Dispose();
+            download = null;
             if (GivenUp) yield break;
             if (!task.IsCompletedSuccessfully)
             {

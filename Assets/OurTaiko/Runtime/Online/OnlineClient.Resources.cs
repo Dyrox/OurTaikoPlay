@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -12,11 +13,12 @@ namespace OurTaiko.Online
         /// <summary>
         /// Refreshes the chart's details (the author may have replaced its files), then makes sure
         /// the TJA and audio from the resource URLs are cached with matching size and
-        /// SHA-256.
+        /// SHA-256, the two downloaded side by side: a file the distribution network does not hold
+        /// yet takes most of a second to begin.
         /// A chart whose server is not connected plays from the offline cache when it was prepared
         /// before (PrepareOfflineAsync); otherwise SERVER_NOT_CONNECTED.
         /// </summary>
-        /// <param name="progress">Runs on worker threads.</param>
+        /// <param name="progress">Runs on worker threads, one call at a time.</param>
         /// <param name="movie">
         /// The background movie is cached too (Chart.MoviePath); the chart still plays when that fails.
         /// </param>
@@ -42,7 +44,8 @@ namespace OurTaiko.Online
                 return await PrepareOfflineAsync(selected, cached, cancel, progress, movie, lyrics, backgroundImage, audio);
             }
             var state = new DownloadProgress();
-            void Publish() { cancel.ThrowIfCancellationRequested(); progress?.Invoke(state.Clone()); }
+            // Two files report at once; under the lock an older state never follows a newer one.
+            void Publish() { cancel.ThrowIfCancellationRequested(); lock (state) progress?.Invoke(state.Clone()); }
             Publish();
             await e.Transport.WaitAsync(cancel);
             try
@@ -63,11 +66,14 @@ namespace OurTaiko.Online
                     if (!c.IsPlayable) throw new OnlineException("CHART_NO_PLAYABLE_COURSE");
                     c.AudioName = manifest.Audio.ContentType == "audio/ogg" ? "audio.ogg" : "audio.mp3";
                     c.MeasuredOffsetMs = manifest.MeasuredOffsetMs;
+                    c.HasMovie = manifest.Movie != null;
                     try
                     {
                         state.Step = DownloadProgress.Stage.Files; Publish();
-                        string original = await EnsureObjectAsync(e, manifest.Tja, cancel, state.Chart, Publish);
-                        string audioPath = audio ? await EnsureObjectAsync(e, manifest.Audio, cancel, state.Audio, Publish) : null;
+                        string original = null, audioPath = null;
+                        await SideBySideAsync(cancel,
+                            async stop => original = await EnsureObjectAsync(e, manifest.Tja, stop, state.Chart, Publish),
+                            async stop => { if (audio) audioPath = await EnsureObjectAsync(e, manifest.Audio, stop, state.Audio, Publish); });
                         if (movie && manifest.Movie != null)
                         {
                             state.Movie = new FileProgress();
@@ -100,12 +106,17 @@ namespace OurTaiko.Online
                             if (audio) Remember(e, c, described, manifest);
                             return built;
                         }, cancel);
+                        bool replaced = false;
                         lock (sync)
                         {
                             if (charts.TryGetValue(c.Server, out var list))
-                            { int index = list.FindIndex(x => x.Id == c.Id); if (index >= 0) list[index] = c; }
+                            {
+                                int index = list.FindIndex(x => x.Id == c.Id);
+                                if (index >= 0) { replaced = list[index].BlocksKey != c.BlocksKey; list[index] = c; }
+                            }
                         }
-                        Interlocked.Increment(ref revision);
+                        // The same chart again changes no view: song select shows its scores while this runs ahead of a play.
+                        if (replaced) Interlocked.Increment(ref revision);
                         state.Step = DownloadProgress.Stage.Ready; Publish(); SetStatus(e.Config.DisplayName + ": ready");
                         return (text, audioPath, c);
                     }
@@ -115,6 +126,24 @@ namespace OurTaiko.Online
                 throw new OnlineException("RESOURCE_UNAVAILABLE");
             }
             finally { e.Transport.Release(); }
+        }
+
+        /// <summary>
+        /// Runs work that is only of use together at the same time. When one fails the others are stopped;
+        /// once none of them runs any more, the failure that came first is thrown, not the
+        /// cancellations it caused.
+        /// </summary>
+        static async Task SideBySideAsync(CancellationToken cancel, params Func<CancellationToken, Task>[] works)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            Exception failure = null;
+            async Task RunAsync(Func<CancellationToken, Task> work)
+            {
+                try { await work(stop.Token); }
+                catch (Exception error) { if (Interlocked.CompareExchange(ref failure, error, null) == null) stop.Cancel(); }
+            }
+            await Task.WhenAll(works.Select(RunAsync));
+            if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
         }
 
         /// <summary>
@@ -174,6 +203,7 @@ namespace OurTaiko.Online
             var c = cached.ToChart();
             if (c.Id != selected.Id) throw new OnlineException("RESOURCE_CHART_MISMATCH");
             c.Category = selected.Category; c.Genre = selected.Genre;
+            c.HasMovie = cached.MovieHash != null;
             if (!c.IsPlayable) throw new OnlineException("CHART_NO_PLAYABLE_COURSE");
             state.Step = DownloadProgress.Stage.Files; Publish();
             string original = await CachedObjectAsync(cached.TjaHash, cached.TjaSize, cancel, state.Chart, Publish);

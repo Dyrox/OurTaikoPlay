@@ -83,6 +83,8 @@ namespace OurTaiko
         /// </summary>
         public async Task<(long Freed, int Left)> ClearAsync(CancellationToken cancel = default)
         {
+            // A song downloaded ahead would be played from files that are gone.
+            OnlineManager.Instance?.DropAhead();
             // An open bundle's file cannot be deleted on Windows.
             StageLibrary.Keep(Array.Empty<(string, string)>());
             try { return await Task.Run(() => Clear(cancel)); }

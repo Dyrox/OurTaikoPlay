@@ -351,7 +351,12 @@ namespace OurTaiko.Tests
             first.Title = "First v2";
             DownloadProgress last = null;
             int updates = 0;
+            long revision = client.Revision;
             var (play, _, prepared) = Run(() => client.PrepareAsync(listed, progress: p => { last = p; updates++; }));
+            Assert.That(client.Revision, Is.GreaterThan(revision), "Views refresh for the replaced chart.");
+            revision = client.Revision;
+            Run(() => client.PrepareAsync(listed));
+            Assert.That(client.Revision, Is.EqualTo(revision), "The same chart again refreshes nothing: song select's score table stays up.");
             Assert.That(prepared.BlocksKey, Is.Not.EqualTo(listed.BlocksKey), "the replaced TJA's blocks have new content hashes");
             Assert.That(prepared.Title, Is.EqualTo("First v2"));
             Assert.That(client.Charts[0].BlocksKey, Is.EqualTo(prepared.BlocksKey), "The catalog entry follows the replaced files.");
