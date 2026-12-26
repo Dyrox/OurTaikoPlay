@@ -86,6 +86,7 @@ namespace OurTaiko.Tests
             yield return null;
             Assert.That(select.view.bestScore.DisplayedScore, Is.EqualTo(1002540), "Best score comes from the account's scores.");
             Assert.That(ScoreStore.Shared.Get(song.name, Difficulty.Oni), Is.Null);
+            yield return Waits.Until(() => fixture.Downloads == 2, "The song is not downloaded while its course is picked.");
             select.Manager.Confirm();
             yield return WaitForScene(SceneSwitcher.GameScene, 30);
 
@@ -97,6 +98,7 @@ namespace OurTaiko.Tests
             if (AudioEngine.Instance.Available) Assert.That(song.music, Is.Null, "Online audio must bypass Unity decoding.");
             if (AudioEngine.Instance.Available) Assert.That((song.measuredOffsetMs, play.Record.AudioOffsetMs), Is.EqualTo((12.4f, 12)));
             Assert.That(fixture.Downloads, Is.EqualTo(2));
+            Assert.That(fixture.Requests.Count(r => r == "GET /api/v2/charts/" + chart.Id), Is.EqualTo(1), "The play goes on from the download made ahead.");
             int pendingBeforeResult = -1;
             bool uploadedBeforeResult = true;
             SceneSwitcher.Instance.SceneChanging += scene =>

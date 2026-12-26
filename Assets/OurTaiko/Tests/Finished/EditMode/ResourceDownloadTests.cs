@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -25,6 +26,8 @@ namespace OurTaiko.Tests
         int bgimageGets;
         public int ResourceStatus;
         bool corrupt, corruptMovie;
+        /// <summary>Run when a file is asked for, by its path, before it is answered (null: nothing).</summary>
+        Action<string> asked;
         static void Run(Func<Task> action) => Task.Run(action).GetAwaiter().GetResult();
         static T Run<T>(Func<Task<T>> action) => Task.Run(action).GetAwaiter().GetResult();
         [SetUp] public void Setup()
@@ -34,6 +37,7 @@ namespace OurTaiko.Tests
             movie = lyrics = cover = bgimage = null;
             bgimageGets = 0;
             corrupt = corruptMovie = false;
+            asked = null;
             api = new OnlineFixture();
             origin = new OnlineFixture();
             chart = new OnlineFixture.Chart { Tja = Encoding.UTF8.GetBytes(OnlineFixture.SimpleTja()), Audio = new byte[] { 1, 2, 3 } };
@@ -57,17 +61,21 @@ namespace OurTaiko.Tests
                 if (bgimage != null) resources["bgimage"] = Resource("bgimage", bgimage, "image/webp");
                 return new JObject { ["chartId"] = OnlineFixture.IdToken(c.Id), ["resources"] = resources };
             };
+            // The files are asked for side by side, so this runs on several threads.
             origin.CustomRequest = context =>
             {
-                if (context.Request.Headers["Authorization"] != null || context.Request.Headers["Cookie"] != null || context.Request.Headers["Idempotency-Key"] != null) forbidden++;
+                if (context.Request.Headers["Authorization"] != null || context.Request.Headers["Cookie"] != null || context.Request.Headers["Idempotency-Key"] != null) Interlocked.Increment(ref forbidden);
                 // A file's address is the root and its path, nothing more.
-                if (context.Request.RawUrl != context.Request.Url.AbsolutePath) forbidden++;
+                if (context.Request.RawUrl != context.Request.Url.AbsolutePath) Interlocked.Increment(ref forbidden);
                 string path = context.Request.Url.AbsolutePath;
                 // The player's root ("/mirror/...") when the site names one, else the canonical one ("/").
                 bool mirror = path.StartsWith("/mirror/", StringComparison.Ordinal);
-                if (mirror) { mirrorGets++; path = path.Substring("/mirror".Length); }
+                if (mirror) { Interlocked.Increment(ref mirrorGets); path = path.Substring("/mirror".Length); }
                 bool audio = path == "/audio", video = path == "/movie", text = path == "/lyrics", picture = path == "/cover", backdrop = path == "/bgimage";
-                if (audio) audioGets++; else if (video) movieGets++; else if (text) lyricsGets++; else if (picture) coverGets++; else if (backdrop) bgimageGets++; else tjaGets++;
+                ref int gets = ref tjaGets;
+                if (audio) gets = ref audioGets; else if (video) gets = ref movieGets; else if (text) gets = ref lyricsGets; else if (picture) gets = ref coverGets; else if (backdrop) gets = ref bgimageGets;
+                Interlocked.Increment(ref gets);
+                asked?.Invoke(path);
                 context.Response.StatusCode = mirror && MirrorStatus != 0 ? MirrorStatus : ResourceStatus == 0 ? 200 : ResourceStatus;
                 byte[] bytes = audio ? chart.Audio : video ? movie : text ? lyrics : picture ? cover : backdrop ? bgimage : chart.Tja;
                 if (corrupt || (video && corruptMovie) || (mirror && corruptMirror)) bytes = bytes.Select(b => (byte)(b ^ 1)).ToArray();
@@ -127,13 +135,89 @@ namespace OurTaiko.Tests
         }
         [Test] public void CancelAfterTjaPublicationLeavesReusableObjectAndNoTemporaryFiles()
         {
-            using var cancel = new System.Threading.CancellationTokenSource();
-            Assert.Catch<OperationCanceledException>(() => Run(() => client.PrepareAsync(client.Charts[0], cancel.Token,
+            using var cancel = new CancellationTokenSource();
+            // The audio is not answered before the cancellation.
+            asked = path => { if (path == "/audio") cancel.Token.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)); };
+            // Where the audio's download was when it was stopped decides which of the two it is.
+            var error = Assert.Catch(() => Run(() => client.PrepareAsync(client.Charts[0], cancel.Token,
                 progress => { if (progress.Chart.Status == FileProgress.State.Complete) cancel.Cancel(); })));
-            Assert.That((tjaGets, audioGets), Is.EqualTo((1, 0)));
+            Assert.That(error is OperationCanceledException || error is OnlineException && error.Message == "DOWNLOAD_CANCELLED", Is.True, error.ToString());
             Assert.That(Directory.GetFiles(cache, "*.part", SearchOption.AllDirectories), Is.Empty);
-            Run(() => client.PrepareAsync(client.Charts[0]));
-            Assert.That((tjaGets, audioGets), Is.EqualTo((1, 1)));
+            asked = null;
+            Assert.That(File.Exists(Run(() => client.PrepareAsync(client.Charts[0])).AudioPath), Is.True);
+            Assert.That(tjaGets, Is.EqualTo(1), "The chart file that came is not downloaded again.");
+        }
+
+        /// <summary>
+        /// Neither file waits for the other: each is answered only once both were asked for. When one
+        /// fails, the other is stopped and the failure is the one reported.
+        /// </summary>
+        [Test]
+        public void TheChartFileAndTheAudioAreDownloadedSideBySide()
+        {
+            using var both = new Barrier(2);
+            int alone = 0;
+            asked = _ => { if (!both.SignalAndWait(TimeSpan.FromSeconds(10))) Interlocked.Increment(ref alone); };
+            var prepared = Run(() => client.PrepareAsync(client.Charts[0]));
+            Assert.That(File.ReadAllBytes(prepared.AudioPath), Is.EqualTo(chart.Audio));
+            Assert.That((alone, tjaGets, audioGets), Is.EqualTo((0, 1, 1)));
+
+            chart.Audio = new byte[] { 4, 5, 6 };
+            chart.Tja = Encoding.UTF8.GetBytes(OnlineFixture.SimpleTja("Oni", 2));
+            corrupt = true;
+            using var failed = new ManualResetEventSlim();
+            asked = path => { if (path == "/audio") failed.Wait(TimeSpan.FromSeconds(10)); };
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var error = Assert.Throws<OnlineException>(() => Run(() => client.PrepareAsync(client.Charts[0])));
+            failed.Set();
+            Assert.That(error.Message, Is.EqualTo("DOWNLOAD_INTEGRITY_FAILED"));
+            Assert.That(watch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(8)), "The audio's download was stopped, not waited for.");
+        }
+
+        /// <summary>
+        /// A play goes on from the download made ahead of it, which asks the server and downloads each file once;
+        /// the movie is only fetched for the play. One that was dropped, or failed, is not played from.
+        /// </summary>
+        [Test]
+        public void APlayGoesOnFromTheDownloadMadeAhead()
+        {
+            movie = new byte[] { 1, 2, 3, 4 };
+            var ahead = new AheadDownload();
+            var song = client.Charts[0];
+            using var decided = new ManualResetEventSlim();
+            asked = path => { if (path == "/audio") decided.Wait(TimeSpan.FromSeconds(10)); };
+            ahead.Start(client, song, false, false);
+            var download = ahead.Take(client, song, true, false, false);
+            Assert.That(download.Task.IsCompleted, Is.False);
+            Assert.That(movieGets, Is.Zero);
+            decided.Set();
+            var prepared = Run(() => download.Task);
+            Assert.That(File.ReadAllBytes(prepared.AudioPath), Is.EqualTo(chart.Audio));
+            Assert.That(File.ReadAllBytes(prepared.Chart.MoviePath), Is.EqualTo(movie));
+            Assert.That((tjaGets, audioGets, movieGets), Is.EqualTo((1, 1, 1)));
+
+            movie = null; manifests = 0;
+            ahead.Start(client, song, false, false);
+            download = ahead.Take(client, song, true, false, false);
+            Run(() => download.Task);
+            Assert.That(manifests, Is.EqualTo(1), "Without a movie nothing is asked again.");
+            Assert.That(ahead.Take(client, song, true, false, false), Is.Not.SameAs(download), "It is played from once.");
+
+            chart.Audio = new byte[] { 4, 5, 6 };
+            using var left = new ManualResetEventSlim();
+            asked = path => { if (path == "/audio") left.Wait(TimeSpan.FromSeconds(10)); };
+            ahead.Start(client, song, false, false);
+            Assert.That(SpinWait.SpinUntil(() => audioGets == 2, 10000), Is.True);
+            ahead.Drop();
+            left.Set(); asked = null;
+            Assert.That(File.ReadAllBytes(Run(() => ahead.Take(client, song, false, false, false).Task).AudioPath), Is.EqualTo(chart.Audio));
+
+            chart.Audio = new byte[] { 7, 8, 9 };
+            ResourceStatus = 404;
+            ahead.Start(client, song, false, false);
+            Assert.That(SpinWait.SpinUntil(() => !ahead.IsUnderWay, 10000), Is.True);
+            ResourceStatus = 0;
+            Assert.That(File.ReadAllBytes(Run(() => ahead.Take(client, song, false, false, false).Task).AudioPath), Is.EqualTo(chart.Audio));
         }
 
         [Test]
@@ -147,7 +231,7 @@ namespace OurTaiko.Tests
             Run(() => client.LoadCatalogAsync(other));
             var selected = client.Charts.ToArray();
             // Both requests finish verifying the same damaged object before either publishes.
-            using var ready = new System.Threading.Barrier(2);
+            using var ready = new Barrier(2);
             Action<DownloadProgress> progress = p => {
                 if (p.Audio.Status == FileProgress.State.Downloading && p.Audio.Received == 0 &&
                     !ready.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Download barrier");
@@ -163,7 +247,9 @@ namespace OurTaiko.Tests
         {
             ResourceStatus = 403;
             Assert.Throws<HttpStatusException>(() => Run(() => client.PrepareAsync(client.Charts[0])));
-            Assert.That(manifests, Is.EqualTo(2)); Assert.That(tjaGets, Is.EqualTo(2));
+            Assert.That(manifests, Is.EqualTo(2));
+            // Whichever file is refused first stops the other, which may not have been asked for yet.
+            Assert.That(Math.Max(tjaGets, audioGets), Is.InRange(1, 2)); Assert.That(tjaGets + audioGets, Is.GreaterThanOrEqualTo(2));
             Assert.That(api.Requests.Count(x => x.Contains("login")), Is.EqualTo(1)); Assert.That(api.Downloads, Is.Zero);
         }
         [Test] public void NumericChartIdsDownloadAndUploadLikeHexOnes()
@@ -343,7 +429,9 @@ namespace OurTaiko.Tests
             UseMirror();
             corruptMirror = true; corrupt = true;
             Assert.That(Assert.Throws<OnlineException>(() => Run(() => client.PrepareAsync(client.Charts[0]))).Message, Is.EqualTo("DOWNLOAD_INTEGRITY_FAILED"));
-            Assert.That((mirrorGets, tjaGets), Is.EqualTo((1, 2)), "The canonical root is tried once, not again and again.");
+            // Whichever file fails first stops the other, wherever that one was.
+            Assert.That(manifests, Is.EqualTo(1));
+            Assert.That(Math.Max(tjaGets, audioGets), Is.EqualTo(2), "The canonical root is tried once, not again and again.");
             string objects = Path.Combine(cache, "objects");
             Assert.That(Directory.Exists(objects) ? Directory.GetFiles(objects, "*", SearchOption.AllDirectories) : new string[0], Is.Empty);
         }
