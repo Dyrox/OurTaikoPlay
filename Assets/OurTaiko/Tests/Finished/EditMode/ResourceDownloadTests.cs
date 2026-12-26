@@ -232,11 +232,18 @@ namespace OurTaiko.Tests
             var selected = client.Charts.ToArray();
             // Both requests finish verifying the same damaged object before either publishes.
             using var ready = new Barrier(2);
-            Action<DownloadProgress> progress = p => {
-                if (p.Audio.Status == FileProgress.State.Downloading && p.Audio.Received == 0 &&
-                    !ready.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Download barrier");
-            };
-            var results = Run(() => Task.WhenAll(selected.Select(c => client.PrepareAsync(c, progress: progress))));
+            Action<DownloadProgress> Progress()
+            {
+                // Once a download: the chart file, side by side with the audio, reports while the audio still waits to begin.
+                bool met = false;
+                return p =>
+                {
+                    if (met || p.Audio.Status != FileProgress.State.Downloading || p.Audio.Received != 0) return;
+                    met = true;
+                    if (!ready.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Download barrier");
+                };
+            }
+            var results = Run(() => Task.WhenAll(selected.Select(c => client.PrepareAsync(c, progress: Progress()))));
             Assert.That(results[0].AudioPath, Is.EqualTo(results[1].AudioPath));
             Assert.That(File.ReadAllBytes(results[0].AudioPath), Is.EqualTo(chart.Audio));
             Assert.That(Directory.GetFiles(cache, "*.part", SearchOption.AllDirectories), Is.Empty);

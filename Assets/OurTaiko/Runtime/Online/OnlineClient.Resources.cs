@@ -106,12 +106,17 @@ namespace OurTaiko.Online
                             if (audio) Remember(e, c, described, manifest);
                             return built;
                         }, cancel);
+                        bool replaced = false;
                         lock (sync)
                         {
                             if (charts.TryGetValue(c.Server, out var list))
-                            { int index = list.FindIndex(x => x.Id == c.Id); if (index >= 0) list[index] = c; }
+                            {
+                                int index = list.FindIndex(x => x.Id == c.Id);
+                                if (index >= 0) { replaced = list[index].BlocksKey != c.BlocksKey; list[index] = c; }
+                            }
                         }
-                        Interlocked.Increment(ref revision);
+                        // The same chart again changes no view: song select shows its scores while this runs ahead of a play.
+                        if (replaced) Interlocked.Increment(ref revision);
                         state.Step = DownloadProgress.Stage.Ready; Publish(); SetStatus(e.Config.DisplayName + ": ready");
                         return (text, audioPath, c);
                     }
