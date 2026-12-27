@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -13,6 +14,9 @@ namespace OurTaiko
         public const string MoreId = "more";
         /// <summary>box/folder 6: the green plaque.</summary>
         public const int MoreColor = 6;
+
+        /// <summary>What a course fetched while there was no pack is kept under.</summary>
+        const string NoPack = "";
 
         readonly Dictionary<string, List<DanCourseEntry>> byCode;
         readonly DanCourseEntry more;
@@ -33,12 +37,23 @@ namespace OurTaiko
         /// <param name="moreTitle">「更多」 in the player's language (DanText.MoreTitle).</param>
         /// <param name="byCode">
         /// The courses fetched by code, by the pack they were added to; Insert adds to it, so a later
-        /// shelf given the same one lists them again. None: this shelf's own.
+        /// shelf given the same one lists them again. Those fetched before there was any pack go to the
+        /// one that opens. None: this shelf's own.
         /// </param>
-        public DanPackShelf(IEnumerable<DanPack> site, DanPack local, string moreTitle, Dictionary<string, List<DanCourseEntry>> byCode = null)
+        /// <param name="reread">
+        /// Reads a course of byCode again, as the packs have been: its songs may have come, gone or
+        /// changed since (DanCourseLoader.Reread). None: as it was read first.
+        /// </param>
+        public DanPackShelf(IEnumerable<DanPack> site, DanPack local, string moreTitle, Dictionary<string, List<DanCourseEntry>> byCode = null,
+            Func<DanCourseEntry, DanCourseEntry> reread = null)
         {
             Packs = site.Concat(new[] { local }.Where(p => p != null && p.Courses.Count > 0)).ToList();
             this.byCode = byCode ?? new Dictionary<string, List<DanCourseEntry>>();
+            if (reread != null)
+                foreach (var added in this.byCode.Values)
+                    for (int i = 0; i < added.Count; i++) added[i] = reread(added[i]);
+            if (Default != null && this.byCode.Remove(NoPack, out var early))
+                foreach (var entry in early) Keep(Default.Id, entry);
             var course = new DanCourse { Id = MoreId, Color = MoreColor };
             course.Titles[""] = moreTitle;
             more = new DanCourseEntry { Course = course, Path = MoreId, IsMore = true };
@@ -46,18 +61,21 @@ namespace OurTaiko
         }
 
         DanPack Default => Packs.FirstOrDefault(p => p.Formal) ?? Packs.FirstOrDefault();
-        string Key => Current?.Id ?? "";
+        string Key => Current?.Id ?? NoPack;
 
         /// <summary>The highest rank among the open pack's own courses (DanCourse.DanIndex); -1 when none names one.</summary>
         public int DanIndexMax => Current == null ? -1 : Current.Courses.Select(c => c.Course.DanIndex).DefaultIfEmpty(-1).Max();
 
-        /// <summary>Puts a pack of Packs (null: none) on the ribbon.</summary>
+        /// <summary>
+        /// Puts a pack of Packs (null: none) on the ribbon. A course it lists itself is shown as it lists
+        /// it, not as a code fetched it earlier.
+        /// </summary>
         public void Open(DanPack pack)
         {
             Current = pack;
             courses.Clear();
             if (pack != null) courses.AddRange(pack.Courses);
-            if (byCode.TryGetValue(Key, out var added)) foreach (var entry in added) Put(entry);
+            if (byCode.TryGetValue(Key, out var added)) courses.AddRange(added.Where(c => !courses.Exists(x => Same(x, c))).ToList());
             courses.Add(more);
         }
 
@@ -81,26 +99,24 @@ namespace OurTaiko
         }
 
         /// <summary>
-        /// A course a code fetched joins the open pack's ribbon before 「更多」, or replaces the listed
-        /// one it is. Returns its index.
+        /// A course a code has just fetched joins the open pack's ribbon before 「更多」. One the pack lists
+        /// takes its place there, being the later of the two until the pack is read again. Returns its index.
         /// </summary>
         public int Insert(DanCourseEntry entry)
         {
-            if (!byCode.TryGetValue(Key, out var added)) byCode[Key] = added = new List<DanCourseEntry>();
-            added.RemoveAll(c => Same(c, entry));
-            added.Add(entry);
-            courses.Remove(more);
-            int index = Put(entry);
-            courses.Add(more);
-            return index;
+            int listed = Current != null ? Current.Courses.FindIndex(c => Same(c, entry)) : -1;
+            if (listed >= 0) Current.Courses[listed] = entry;
+            else Keep(Key, entry);
+            Open(Current);
+            return courses.IndexOf(entry);
         }
 
-        int Put(DanCourseEntry entry)
+        /// <summary>Keeps a fetched course with a pack, in place of what was fetched of it before.</summary>
+        void Keep(string pack, DanCourseEntry entry)
         {
-            int index = courses.FindIndex(c => Same(c, entry));
-            if (index >= 0) { courses[index] = entry; return index; }
-            courses.Add(entry);
-            return courses.Count - 1;
+            if (!byCode.TryGetValue(pack, out var added)) byCode[pack] = added = new List<DanCourseEntry>();
+            added.RemoveAll(c => Same(c, entry));
+            added.Add(entry);
         }
 
         /// <summary>

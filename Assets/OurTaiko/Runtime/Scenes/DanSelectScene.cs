@@ -178,7 +178,8 @@ namespace OurTaiko
             var local = new DanPack { Id = DanPack.LocalId };
             local.Titles[""] = DanText.LocalPackTitle;
             local.Courses.AddRange(DanCourseLoader.LoadLocal(library.Roots, resolver));
-            Shelf = new DanPackShelf(DanCourseLoader.LoadPacks(shownPacks, resolver), local, DanText.MoreTitle, byCode);
+            Shelf = new DanPackShelf(DanCourseLoader.LoadPacks(shownPacks, resolver), local, DanText.MoreTitle, byCode,
+                entry => DanCourseLoader.Reread(entry, resolver));
             foreach (var entry in Shelf.Packs.SelectMany(p => p.Courses))
             {
                 if (entry.Error != null) Log.Warn("Dan", $"Dan course {entry.Path}: {entry.Error}");

@@ -64,9 +64,15 @@ namespace OurTaiko
         /// The course the site gave for a code (OnlineClient.DanByCodeAsync). One that cannot be read is
         /// a FormatException: there is no list for it to be shown greyed out in.
         /// </summary>
-        public static DanCourseEntry LoadCode(JObject course, string code, DanCourseResolver resolver)
+        public static DanCourseEntry LoadCode(JObject course, string code, DanCourseResolver resolver) => ReadFetched(course, SiteRoute + "/" + code, resolver);
+
+        /// <summary>A course LoadCode gave, read again from the same answer: its songs are looked for anew.</summary>
+        public static DanCourseEntry Reread(DanCourseEntry entry, DanCourseResolver resolver) => ReadFetched(entry.Fetched, entry.Path, resolver);
+
+        static DanCourseEntry ReadFetched(JObject course, string path, DanCourseResolver resolver)
         {
-            var entry = resolver.Resolve(DanCourse.From(course, isLocal: false), SiteRoute + "/" + code);
+            var entry = resolver.Resolve(DanCourse.From(course, isLocal: false), path);
+            entry.Fetched = course;
             Claim(new[] { entry });
             return entry;
         }

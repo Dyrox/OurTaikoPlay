@@ -109,6 +109,50 @@ namespace OurTaiko.Tests
             Assert.That(shelf.Current.Id, Is.EqualTo("2027"));
         }
 
+        [Test]
+        public void ACodesCourseFetchedBeforeThereWasAPackJoinsTheFirstOneOpened()
+        {
+            var byCode = new Dictionary<string, List<DanCourseEntry>>();
+            var shelf = new DanPackShelf(new DanPack[0], Local(), "更多", byCode);
+            shelf.Insert(Course("77"));
+            shelf.Insert(Course("a"));
+            Assert.That(Ids(shelf), Is.EqualTo(new[] { "77", "a", DanPackShelf.MoreId }));
+
+            // The site's packs come in, one of the two in the pack.
+            DanPackShelf Shelf() => new DanPackShelf(new[] { Pack("fan", false, Course("x")), Pack("2026", true, Course("a")) }, Local(), "更多", byCode);
+            shelf = Shelf();
+            Assert.That(shelf.Current.Id, Is.EqualTo("2026"));
+            Assert.That(Ids(shelf), Is.EqualTo(new[] { "a", "77", DanPackShelf.MoreId }));
+            Assert.That(shelf.Return(null, Course("77")), Is.EqualTo(1), "The player stays on it.");
+            Assert.That(Shelf().Courses.Count, Is.EqualTo(3), "And it is that pack's from then on.");
+        }
+
+        [Test]
+        public void ThePacksOwnCourseComesBeforeOneFetchedEarlier()
+        {
+            var byCode = new Dictionary<string, List<DanCourseEntry>>();
+            DanPackShelf Shelf(params DanCourseEntry[] courses) => new DanPackShelf(new[] { Pack("2026", true, courses) }, Local(), "更多", byCode);
+            var shelf = Shelf(Course("a"));
+            shelf.Insert(Course("77"));
+            // Read again, the pack lists it as well: that one is the later.
+            var listed = Course("77", 24);
+            shelf = Shelf(Course("a"), listed);
+            Assert.That(Ids(shelf), Is.EqualTo(new[] { "a", "77", DanPackShelf.MoreId }));
+            Assert.That(shelf.Courses[1], Is.SameAs(listed));
+            // Fetched while it is listed, the fetched one is the later, until the pack is read again.
+            var fetched = Course("77", 24);
+            Assert.That(shelf.Insert(fetched), Is.EqualTo(1));
+            shelf.Open(shelf.Current);
+            Assert.That(shelf.Courses[1], Is.SameAs(fetched));
+            // One no pack lists is read again with each new shelf.
+            shelf.Insert(Course("99"));
+            var again = Course("99");
+            var renewed = new DanPackShelf(new[] { Pack("2026", true, Course("a")) }, Local(), "更多", byCode, c => c.Course.Id == "99" ? again : c);
+            Assert.That(renewed.Courses, Has.Some.SameAs(again));
+            listed = Course("77", 24);
+            Assert.That(Shelf(Course("a"), listed).Courses[1], Is.SameAs(listed));
+        }
+
         [TestCase(" ab-12cd ", "AB12CD")]
         [TestCase("ABC12", null)]
         [TestCase("ABC1234", null)]
