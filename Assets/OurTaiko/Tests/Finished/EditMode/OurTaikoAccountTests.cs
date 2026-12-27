@@ -720,6 +720,63 @@ namespace OurTaiko.Tests
             Assert.That(e.Seats[1].ScoreCount, Is.EqualTo(2));
         }
 
+        /// <summary>
+        /// Another player taking the seat while an upload pass is on its way: what the first one had
+        /// queued is not sent as theirs, and what was sent is not theirs either.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WhatIsLeftInAQueueIsNotSentAsThePlayerWhoTookTheSeat(bool attempts)
+        {
+            var site = Site("don");
+            var listed = client.Chart(site[0].Id, chart.Id);
+            string queue = attempts ? site[0].SiteAccountIdOf(0) : site[0].AccountIdOf(0);
+            string[] Waiting() => attempts ? client.DanQueue.Pending(queue).Select(q => q.Key).ToArray() : client.UploadQueue.Pending(queue).Select(q => q.Key).ToArray();
+            string route = attempts ? "/api/v2/game/dan-results" : "/api/v2/sources/fanmade/game/scores";
+            using var sending = new System.Threading.ManualResetEventSlim();
+            using var answer = new System.Threading.ManualResetEventSlim();
+            fixture.CustomRequest = context =>
+            {
+                if (context.Request.HttpMethod != "POST" || context.Request.Url.AbsolutePath != route || sending.IsSet) return false;
+                sending.Set();
+                answer.Wait(TimeSpan.FromSeconds(10));
+                return false;
+            };
+            for (int i = 0; i < 2; i++)
+            {
+                var score = new OnlineScore { Good = i + 1, MaxCombo = i + 1 };
+                if (attempts) client.SubmitDanAttempt("7", 2, 1, new[] { client.DanAttemptScore(listed, (int)Difficulty.Oni, score, null, "single") });
+                else client.Submit(listed, (int)Difficulty.Oni, score, side: "single");
+            }
+            Assert.That(sending.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            // The sign-in waits for the request under way, and is next in line after it.
+            var account = Run(() => center.LoginAsync("ka", "don", "Test"));
+            string session = Run(() => center.TradeAsync(account.Token, site[0].SsoService));
+            using var waiting = new System.Threading.ManualResetEventSlim();
+            var signIn = Task.Run(() =>
+            {
+                var use = client.UseAccountAsync(site, 0, session, account.UserId, account.Nickname, null);
+                waiting.Set();
+                return use;
+            });
+            Assert.That(waiting.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            answer.Set();
+            Run(() => signIn);
+            Drain();
+
+            var users = attempts ? fixture.DanAttempts.Select(a => a.User) : fixture.AcceptedUsers;
+            Assert.That(users, Is.EqualTo(new[] { "don" }));
+            Assert.That(Waiting().Length, Is.EqualTo(1), "The second waits for its own player.");
+            Assert.That(site.Select(e => e.Seats[0].ScoreCount), Is.All.Zero, "The first one's score is not the new player's.");
+
+            var back = Run(() => center.LoginAsync("don", "katsu", "Test"));
+            session = Run(() => center.TradeAsync(back.Token, site[0].SsoService));
+            Run(() => client.UseAccountAsync(site, 0, session, back.UserId, back.Nickname, null));
+            Drain();
+            Assert.That(users, Is.EqualTo(new[] { "don", "don" }));
+            Assert.That(Waiting(), Is.Empty);
+        }
+
         [Test]
         public void TheAccountCenterAnswersAreChecked()
         {

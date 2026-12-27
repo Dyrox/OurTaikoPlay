@@ -801,7 +801,7 @@ namespace OurTaiko.Online
         /// field its catalog had, so from then on it is sent none, and what it says to the score
         /// without decides. A remote play's score is never sent without its play: it waits, and the ones
         /// after it go on, while the server's catalog does not take such plays, and until the next catalog
-        /// after a 400.
+        /// after a 400. Once another player has the seat, the rest of the queue waits for its own.
         /// </summary>
         async Task DrainScoresAsync()
         {
@@ -811,7 +811,7 @@ namespace OurTaiko.Online
                 if (!e.IsConnected || !e.Seats[seat].IsAuthenticated) continue;
                 // Both seats may be the same account: its scores go up once.
                 if (seat == 1 && e.Seats[0].IsAuthenticated && e.AccountIdOf(0) == e.AccountIdOf(1)) continue;
-                var account = e.Seats[seat];
+                string user = e.Seats[seat].UserId;
                 foreach (var queued in UploadQueue.Pending(e.AccountIdOf(seat)))
                 {
                     bool named = false, remote = queued.MatchRemote;
@@ -823,6 +823,7 @@ namespace OurTaiko.Online
                         await e.Transport.WaitAsync();
                         try
                         {
+                            if (!IsSeated(e, seat, user)) break;
                             // A score belongs to the block it was played on and to the audio; if either
                             // changed since, keep it aside.
                             if (string.IsNullOrEmpty(queued.ChartHash) || !Json.HexId(queued.AudioHash ?? "", 64))
@@ -837,7 +838,7 @@ namespace OurTaiko.Online
                             score = OnlineScore.From(Json.Parse(await e.AuthorizedAsync("/api/v2/game/scores", named ? WithMatch(queued) : queued.Body, queued.Key, seat: seat)));
                         }
                         finally { e.Transport.Release(); }
-                        KeepScore(e, seat, score);
+                        KeepScore(e, user, score);
                         SetStatus(e.Config.DisplayName + ": score uploaded");
                         Interlocked.Increment(ref revision);
                         UploadQueue.Remove(queued.Key);
@@ -884,12 +885,17 @@ namespace OurTaiko.Online
                 // Both seats may be the same account: its attempts go up once.
                 int account = seat;
                 foreach (var e in Endpoints)
+                {
+                    // Before the queue, which is then this user's or not sent (IsSeated).
+                    string user = e.Seats[account].UserId;
                     if (e.IsConnected && HasAccount(e, account) && sent.Add(e.AccountIdOf(account)))
-                        await DrainDansAsync(e, account, e.AccountIdOf(account), _ => e,
+                        await DrainDansAsync(e, account, user, e.AccountIdOf(account), _ => e,
                             queued => e.AuthorizedAsync(SourceDanRoute(queued), queued.Body, queued.Key, seat: account));
+                }
                 var site = SiteEndpoint(account);
+                string player = site?.Seats[account].UserId;
                 if (site != null && sent.Add(site.SiteAccountIdOf(account)))
-                    await DrainDansAsync(site, account, site.SiteAccountIdOf(account), score => SourceBeside(site, Json.Optional(score, "source")),
+                    await DrainDansAsync(site, account, player, site.SiteAccountIdOf(account), score => SourceBeside(site, Json.Optional(score, "source")),
                         queued => site.AuthorizedSiteAsync(DanResultsRoute, account, body: queued.Body, key: queued.Key));
             }
         }
@@ -902,11 +908,13 @@ namespace OurTaiko.Online
             => Json.Parse(queued.Body)["scores"] is JArray ? DanResultsRoute : "/api/v2/game/dan-attempts";
 
         /// <summary>
-        /// Sends the attempts queued under one account key, until one should be tried again later.
+        /// Sends the attempts queued under one account key, until one should be tried again later or
+        /// another player has the seat.
         /// </summary>
         /// <param name="account">The seat the account is signed in to.</param>
+        /// <param name="user">The user whose queue it is.</param>
         /// <param name="sourceOf">The endpoint a sent score was played on (null: not known here).</param>
-        async Task DrainDansAsync(OnlineEndpoint e, int account, string queue, Func<JToken, OnlineEndpoint> sourceOf, Func<PendingDanAttempt, Task<string>> send)
+        async Task DrainDansAsync(OnlineEndpoint e, int account, string user, string queue, Func<JToken, OnlineEndpoint> sourceOf, Func<PendingDanAttempt, Task<string>> send)
         {
             foreach (var queued in DanQueue.Pending(queue))
             {
@@ -914,13 +922,17 @@ namespace OurTaiko.Online
                 {
                     JObject reply;
                     await e.Transport.WaitAsync();
-                    try { reply = Json.Parse(await send(queued)); }
+                    try
+                    {
+                        if (!IsSeated(e, account, user)) return;
+                        reply = Json.Parse(await send(queued));
+                    }
                     finally { e.Transport.Release(); }
                     // The scores saved with the attempt, one for each sent: the seat's, as if each had gone up alone.
                     if (reply["scores"] is JArray saved && Json.Parse(queued.Body)["scores"] is JArray scores)
                         for (int i = 0; i < saved.Count && i < scores.Count; i++)
                             if (saved[i] is JObject && scores[i] is JObject && sourceOf(scores[i]) is OnlineEndpoint source)
-                                KeepScore(source, account, OnlineScore.From(saved[i]));
+                                KeepScore(source, user, OnlineScore.From(saved[i]));
                     var award = new DanAward
                     {
                         Profile = reply["profile"] as JObject,
@@ -948,14 +960,23 @@ namespace OurTaiko.Online
             }
         }
 
-        /// <summary>Adds a score a server saved to the seat it is of, and to the other when it is signed in to the same account.</summary>
-        void KeepScore(OnlineEndpoint e, int seat, OnlineScore score)
+        /// <summary>
+        /// Whether the seat is still signed in as that user. A sign-in takes the transport before it
+        /// changes the seat (UseAccountAsync), so what is sent with it held is sent as the user asked for.
+        /// </summary>
+        bool IsSeated(OnlineEndpoint e, int seat, string user)
+        {
+            lock (sync) return e.Seats[seat].IsAuthenticated && e.Seats[seat].UserId == user;
+        }
+
+        /// <summary>Adds a score a server saved to the seats signed in as the user it is of: none any more, or both.</summary>
+        void KeepScore(OnlineEndpoint e, string user, OnlineScore score)
         {
             lock (sync)
                 for (int i = 0; i < e.Seats.Length; i++)
                 {
                     var s = e.Seats[i];
-                    if (!s.IsAuthenticated || e.AccountIdOf(i) != e.AccountIdOf(seat)) continue;
+                    if (!IsSeated(e, i, user)) continue;
                     if (!s.Scores.Any(x => x.Id == score.Id)) s.Scores.Add(score);
                     s.IndexScore(score);
                 }
