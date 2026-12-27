@@ -49,9 +49,18 @@ namespace OurTaiko.Tests
         static readonly string[] VersionSeven = VersionSix.Select(sql => sql.StartsWith("CREATE TABLE \"PendingScoreUploads\"", StringComparison.Ordinal)
             ? sql.Replace("\"MatchSeat\" integer )", "\"MatchSeat\" integer ,\n\"MatchRemote\" integer )") : sql).ToArray();
 
-        /// <summary>The tables a new file is made with: version 7's, and since version 8 the offline store's measured offset, last.</summary>
-        static readonly string[] Current = VersionSeven.Select(sql => sql.StartsWith("CREATE TABLE \"CachedCharts\"", StringComparison.Ordinal)
+        /// <summary>The tables of a version-8 file: version 7's, and the offline store's measured offset, last.</summary>
+        static readonly string[] VersionEight = VersionSeven.Select(sql => sql.StartsWith("CREATE TABLE \"CachedCharts\"", StringComparison.Ordinal)
             ? sql.Replace("\"BgImageSize\" integer )", "\"BgImageSize\" integer ,\n\"MeasuredOffsetMs\" float )") : sql).ToArray();
+
+        /// <summary>The tables a new file is made with: version 8's, and since version 9 DanRecords in place of DanAttempts.</summary>
+        static readonly string[] Current = VersionEight.SelectMany(sql => !sql.Contains("\"DanAttempts\"") ? new[] { sql }
+            : sql.StartsWith("CREATE INDEX", StringComparison.Ordinal) ? new string[0] : new[]
+            {
+                "CREATE TABLE \"DanRecords\" (\n\"id\" integer primary key autoincrement not null ,\n\"danId\" varchar ,\n\"isLocal\" integer ,\n\"songs\" varchar ,\n\"content\" varchar ,\n\"legacyKey\" varchar ,\n\"title\" varchar ,\n\"verdict\" integer ,\n\"score\" integer ,\n\"maxCombo\" integer ,\n\"gaugePoints\" float ,\n\"arrival\" integer ,\n\"playedAt\" integer ,\n\"songStats\" varchar ,\n\"gaugePercent\" integer )",
+                "CREATE INDEX \"DanRecords_danId\" on \"DanRecords\"(\"danId\")",
+                "CREATE INDEX \"DanRecords_legacyKey\" on \"DanRecords\"(\"legacyKey\")",
+            }).ToArray();
 
         static readonly string AudioHash = new string('a', 64);
 
@@ -72,17 +81,17 @@ namespace OurTaiko.Tests
                 db.Execute("INSERT INTO AudioLevels (Hash, Meter, Peak, Loudness, Measured) VALUES (?, ?, 0.5, -14.25, 4)", AudioHash, AudioLevel.MeterVersion);
                 Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(0));
             }
-            string before = Contents(path, "CachedCharts", "PendingScoreUploads");
+            string before = Contents(path, "CachedCharts", "PendingScoreUploads", "DanAttempts", "sqlite_sequence");
 
             var database = new GameDatabase(path);
             using (var db = database.Open()) Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(GameDatabase.Version));
-            Assert.That(Contents(path, "CachedCharts", "PendingScoreUploads", "AccountSettings"), Is.EqualTo(before), "The schema and every row stay as they were.");
+            Assert.That(Contents(path, "CachedCharts", "PendingScoreUploads", "AccountSettings", "DanRecords", "sqlite_sequence"), Is.EqualTo(before), "The schema and every row stay as they were.");
             Assert.That(Columns(path, "AccountSettings"), Is.Not.Empty.And.EqualTo(Columns(NewFile(), "AccountSettings")), "The accounts' game settings are a table of their own.");
             using (var db = database.Open()) Assert.That(db.ExecuteScalar<int>("SELECT count(*) FROM AccountSettings"), Is.Zero);
             Assert.That(Columns(path, "CachedCharts"), Is.EqualTo(Columns(NewFile(), "CachedCharts")), "The offline store gains the lyric columns.");
             Assert.That(Columns(path, "PendingScoreUploads"), Is.EqualTo(Columns(NewFile(), "PendingScoreUploads")), "The queued scores gain the two-player play's columns.");
             Assert.That(new ScoreStore(database).Get("Local", Difficulty.Oni).score, Is.EqualTo(123456));
-            Assert.That(new DanRecordStore(database).Get("course")?.Score, Is.EqualTo(900000));
+            using (var db = database.Open()) Assert.That(db.Table<DanRecordStore.Attempt>().Single().score, Is.EqualTo(900000));
             Assert.That(new PendingScoreQueue(database).Pending("server/account").Single().Body, Is.EqualTo("{\"score\":456789}"));
             Assert.That(new PendingDanQueue(database).Pending("server/account").Single().Body, Is.EqualTo("{\"verdict\":1}"));
             var cached = new OfflineChartStore(database).Get("server", "chart");
@@ -247,6 +256,52 @@ namespace OurTaiko.Tests
             cached.MeasuredOffsetMs = -5.6f;
             store.Save(cached);
             Assert.That(store.Get("server", "chart").MeasuredOffsetMs, Is.EqualTo(-5.6f));
+        }
+
+        /// <summary>
+        /// Version 9: the 段位 attempts move to DanRecords with the key they were stored under, for their
+        /// courses to claim (DanResultLogicTests), and DanAttempts is gone.
+        /// </summary>
+        [Test] public void AVersionEightFilesDanAttemptsMoveToDanRecords()
+        {
+            WriteVersionEight();
+            var database = new GameDatabase(path);
+            using var db = database.Open();
+            Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(GameDatabase.Version));
+            Assert.That(Names(path), Is.EqualTo(Names(NewFile())), "A new file's tables: DanAttempts is gone.");
+            var rows = db.Table<DanRecordStore.Attempt>().OrderBy(a => a.id).ToList();
+            Assert.That(rows.Select(a => (a.id, a.legacyKey, a.danId, a.songs, a.content, a.title, a.verdict, a.score, a.maxCombo, a.gaugePoints, a.arrival, a.playedAt, a.songStats, a.gaugePercent)), Is.EqualTo(new[]
+            {
+                (3, "one", (string)null, (string)null, (string)null, "十段", 1, 900000, 800, 9500.5, 3, 1700000000L, (string)null, 0),
+                (7, "two", null, null, null, "名人", 0, 1, 2, 3.0, 1, 1700000001L, "[{\"good\":1}]", 42),
+            }));
+            db.Insert(new DanRecordStore.Attempt { danId = "new" });
+            Assert.That(db.ExecuteScalar<int>("SELECT id FROM DanRecords WHERE danId = 'new'"), Is.EqualTo(8), "Ids go on after the old ones.");
+        }
+
+        /// <summary>A step that fails halfway leaves the file as it was: at its version, with every row in its old table.</summary>
+        [Test] public void AMoveThatFailsLeavesTheFileAsItWas()
+        {
+            WriteVersionEight();
+            // Something in the way of the second row.
+            using (var db = new SQLiteConnection(path))
+            {
+                db.CreateTable<DanRecordStore.Attempt>();
+                db.Execute("INSERT INTO DanRecords (id, title) VALUES (7, 'in the way')");
+            }
+            string before = Contents(path);
+            Assert.Throws(Is.InstanceOf<SQLiteException>(), () => new GameDatabase(path));
+            using (var db = new SQLiteConnection(path)) Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(8));
+            Assert.That(Contents(path), Is.EqualTo(before));
+        }
+
+        void WriteVersionEight()
+        {
+            using var db = new SQLiteConnection(path);
+            foreach (string sql in VersionEight) db.Execute(sql);
+            db.Execute("INSERT INTO DanAttempts (id, courseKey, title, verdict, score, maxCombo, gaugePoints, arrival, playedAt, songStats, gaugePercent) VALUES (3, 'one', '十段', 1, 900000, 800, 9500.5, 3, 1700000000, NULL, NULL)");
+            db.Execute("INSERT INTO DanAttempts (id, courseKey, title, verdict, score, maxCombo, gaugePoints, arrival, playedAt, songStats, gaugePercent) VALUES (7, 'two', '名人', 0, 1, 2, 3, 1, 1700000001, '[{\"good\":1}]', 42)");
+            db.Execute("PRAGMA user_version = 8");
         }
 
         /// <summary>Version 3: a file of version 2 keeps its cached charts, which gain the lyric columns empty.</summary>

@@ -93,7 +93,7 @@ namespace OurTaiko.Tests
             // The result: under オート nothing is recorded.
             var screen = Object.FindAnyObjectByType<DanResultScene>();
             Assert.That(screen.Recorded, Is.False);
-            Assert.That(DanRecordStore.Shared.Get(DanRecordStore.Key(entry)), Is.Null);
+            Assert.That(DanRecordStore.Shared.Get(entry), Is.Null);
             yield return UntilThePlatesHaveLanded(screen);
             screen.Don();
             Assert.That(screen.Flow.State, Is.EqualTo(DanResultFlow.Phase.Totals));
@@ -128,7 +128,7 @@ namespace OurTaiko.Tests
             // Played for real: the attempt is recorded, and song A's score with it.
             var screen = Object.FindAnyObjectByType<DanResultScene>();
             Assert.That(screen.Recorded, Is.True);
-            var best = DanRecordStore.Shared.Get(DanRecordStore.Key(entry));
+            var best = DanRecordStore.Shared.Get(entry);
             Assert.That(best.HasValue, Is.True);
             Assert.That((best.Value.Verdict, best.Value.Arrival), Is.EqualTo((0, 1)));
             var songA = entry.Songs[0].Song;

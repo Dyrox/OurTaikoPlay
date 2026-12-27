@@ -695,6 +695,16 @@ namespace OurTaiko.Online
             return "";
         }
 
+        /// <summary>
+        /// The song of a site's source by its id, from the song list or, while the source is not
+        /// connected, from the offline cache; null when it is in neither.
+        /// </summary>
+        public SongDefinition SourceSong(string source, string id)
+        {
+            var endpoint = SiteRooms.EndpointOf(source);
+            return endpoint != null && byKey.TryGetValue(SongKey(endpoint.Id, id), out var entry) ? entry.Song : null;
+        }
+
         /// <summary>What a site is called: the built-in one by its name, another by its address.</summary>
         static string SiteName(OnlineEndpoint e) => e.Config.site == ServerConfig.Site ? ServerConfig.SiteName : e.Config.site;
 
@@ -1096,7 +1106,8 @@ namespace OurTaiko.Online
         static string OtherLabel => L10n.Get("Online", "label.other");
 
         /// <summary>The key a chart's song is kept under, also the song's name.</summary>
-        public static string SongKey(OnlineChart chart) => "fanmade/" + chart.Server + "/" + chart.Id;
+        public static string SongKey(OnlineChart chart) => SongKey(chart.Server, chart.Id);
+        static string SongKey(string server, string id) => "fanmade/" + server + "/" + id;
 
         public bool IsOnline(SongDefinition song) => song != null && charts.ContainsKey(song);
         public OnlineChart ChartOf(SongDefinition song) => song != null && charts.TryGetValue(song, out var chart) ? chart : null;

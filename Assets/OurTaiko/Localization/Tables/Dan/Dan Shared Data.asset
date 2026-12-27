@@ -15,18 +15,6 @@ MonoBehaviour:
   m_TableCollectionName: Dan
   m_TableCollectionNameGuidString: 0c288518ac8714fae9a5aa3f18dc00a6
   m_Entries:
-  - m_Id: 321904640
-    m_Key: select.pageLocal
-    m_Metadata:
-      m_Items: []
-  - m_Id: 326098944
-    m_Key: select.gaiden
-    m_Metadata:
-      m_Items: []
-  - m_Id: 326098945
-    m_Key: select.gaidenHint
-    m_Metadata:
-      m_Items: []
   - m_Id: 326098946
     m_Key: select.best
     m_Metadata:
@@ -37,10 +25,6 @@ MonoBehaviour:
       m_Items: []
   - m_Id: 326098948
     m_Key: code.title
-    m_Metadata:
-      m_Items: []
-  - m_Id: 326098949
-    m_Key: code.titleFor
     m_Metadata:
       m_Items: []
   - m_Id: 326098950
@@ -241,6 +225,66 @@ MonoBehaviour:
       m_Items: []
   - m_Id: 326098999
     m_Key: rank.tatsujin
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951742226432
+    m_Key: select.more
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809344
+    m_Key: select.moreHint
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809345
+    m_Key: pack.local
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809346
+    m_Key: pack.caption
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809347
+    m_Key: pack.title
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809348
+    m_Key: pack.count
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809349
+    m_Key: pack.formal
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809350
+    m_Key: pack.current
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809351
+    m_Key: pack.none
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809352
+    m_Key: pack.keys
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095890513920
+    m_Key: select.none
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291136
+    m_Key: select.loading
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291137
+    m_Key: select.failed
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291138
+    m_Key: pack.loading
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291139
+    m_Key: pack.failed
     m_Metadata:
       m_Items: []
   m_Metadata:

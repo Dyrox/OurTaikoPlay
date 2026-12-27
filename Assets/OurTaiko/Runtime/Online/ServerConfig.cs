@@ -31,6 +31,14 @@ namespace OurTaiko.Online
             ("OurTaiko Database", "https://database.ourtaiko.org", Site + "/api/v2/sources/official", Site),
         };
 
+        /// <summary>The address (Url) the built-in server that is this source of the site is known by; null for no such source.</summary>
+        public static string AddressOf(string source)
+        {
+            foreach (var server in BuiltIn)
+                if (server.Api == server.Site + "/api/v2/sources/" + source) return server.Url;
+            return null;
+        }
+
         /// <summary>Where a server's API is under its own address.</summary>
         public const string OwnRoot = "/api/v2";
 

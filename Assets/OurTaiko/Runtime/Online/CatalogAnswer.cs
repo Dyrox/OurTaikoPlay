@@ -13,7 +13,7 @@ namespace OurTaiko.Online
     /// An answer that holds catalogs (GET /game/catalog: the answer is one; GET /game/sources: one
     /// for each source), read without its charts as JSON. A catalog lists every song of a server:
     /// each chart is read into an OnlineChart as the text goes by, and the tree that is kept has
-    /// the rest (categories, playlists, 段位 courses, versions).
+    /// the rest (categories, playlists, versions).
     /// </summary>
     sealed class CatalogAnswer
     {

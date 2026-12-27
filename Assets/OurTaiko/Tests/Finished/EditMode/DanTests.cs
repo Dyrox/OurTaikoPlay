@@ -23,6 +23,9 @@ namespace OurTaiko.Tests
         static string Course(string songs, string exams = "[{\"type\":\"gauge\",\"range\":\"more\",\"value\":[100]}]")
             => "{\"format\":1,\"id\":\"local:test\",\"title\":{\"ja\":\"十段\",\"en\":\"10th Dan\"},\"color\":3,\"songs\":" + songs + ",\"exams\":" + exams + "}";
 
+        /// <summary>A course as the site gives one.</summary>
+        static DanCourse SiteCourse(string songs) => DanCourse.Parse(Course(songs), isLocal: false);
+
         static string Songs(int count) => "[" + string.Join(",", Enumerable.Range(0, count).Select(i => "{\"chart\":{\"sha256\":\"" + Hash1 + "\",\"course\":\"Oni\"}}")) + "]";
 
         static DanCourse Parse(string songs, string exams) => DanCourse.Parse(Course(songs, exams));
@@ -251,31 +254,40 @@ namespace OurTaiko.Tests
         }
 
         [Test]
-        public void ServerSongsAreFoundByIdOnTheirServer()
+        public void TheSitesSongsAreFoundByIdEachInItsOwnSource()
         {
-            var song = Song("Online", "");
-            song.chart = null;
-            song.onlineChart = new Online.OnlineChart { Server = "endpoint", Id = "42" };
-            var oni = new Online.OnlineDifficulty { Course = "Oni", Level = 9, Id = 7, ChartHash = "v1:" + Hash1 };
-            song.onlineChart.Difficulties[(int)Difficulty.Oni] = oni;
-            song.onlineChart.Blocks.Add(oni);
+            SongDefinition Online(int level)
+            {
+                var online = Song("Online", "");
+                online.chart = null;
+                online.onlineChart = new Online.OnlineChart { Server = "endpoint", Id = "42" };
+                var oni = new Online.OnlineDifficulty { Course = "Oni", Level = level, Id = 7, ChartHash = "v1:" + Hash1 };
+                online.onlineChart.Difficulties[(int)Difficulty.Oni] = oni;
+                online.onlineChart.Blocks.Add(oni);
+                return online;
+            }
+            SongDefinition fanmade = Online(9), official = Online(10);
             var asked = new List<(string, string)>();
-            var resolver = new DanCourseResolver(Array.Empty<SongDefinition>(), (server, id) => { asked.Add((server, id)); return id == "42" ? song : null; });
-            DanCourseEntry Resolve(string chart) => resolver.Resolve(DanCourse.Parse(Course("[{\"chart\":" + chart + "}]"), "https://example.test"));
+            var resolver = new DanCourseResolver(Array.Empty<SongDefinition>(), (source, id) => { asked.Add((source, id)); return id != "42" ? null : source == "official" ? official : fanmade; });
+            DanCourseEntry Resolve(string chart) => resolver.Resolve(SiteCourse("[{\"chart\":{\"source\":\"fanmade\"," + chart + "}}]"));
 
-            var found = Resolve("{\"id\":\"42\",\"side\":\"single\"}");
+            var found = Resolve("\"id\":\"42\",\"side\":\"single\"");
             Assert.That(found.IsPlayable, Is.True, found.Error);
             Assert.That(found.Songs[0].Level, Is.EqualTo(9));
             Assert.That(found.Songs[0].ChartHash, Is.EqualTo("v1:" + Hash1), "the played block's content hash keys the record");
-            Assert.That(asked[0], Is.EqualTo(("https://example.test", "42")));
-            Assert.That(Resolve("{\"id\":\"43\"}").Error, Is.EqualTo(L10n.Format("Dan", "resolve.songNotFound", "43")));
-            // The server says when the block is no longer the one the course was set up on.
-            Assert.That(resolver.Resolve(DanCourse.Parse(Course("[{\"chart\":{\"id\":\"42\",\"side\":\"single\"},\"available\":false}]"), "https://example.test")).Error, Is.EqualTo(L10n.Format("Dan", "resolve.songChanged", "42")));
-            Assert.That(Resolve("{\"id\":\"42\",\"side\":\"p2\"}").Error, Is.EqualTo(L10n.Format("Dan", "resolve.noChart", L10n.Get("Common", "difficulty.oni"), "42")));
-            Assert.That(Resolve("{\"id\":\"42\",\"course\":\"Hard\"}").Error, Is.EqualTo(L10n.Format("Dan", "resolve.noChart", L10n.Get("Common", "difficulty.hard"), "42")));
+            Assert.That(asked[0], Is.EqualTo(("fanmade", "42")));
+            // One course may have songs of both sources; an id is only one of its own source's.
+            var mixed = resolver.Resolve(SiteCourse("[{\"chart\":{\"source\":\"official\",\"id\":\"42\"}},{\"chart\":{\"source\":\"fanmade\",\"id\":\"42\"}}]"));
+            Assert.That(mixed.Songs.Select(s => (s.Ref.Source, s.Level)), Is.EqualTo(new[] { ("official", 10), ("fanmade", 9) }));
+            Assert.Throws<FormatException>(() => SiteCourse("[{\"chart\":{\"id\":\"42\"}}]"), "Of which source?");
+            Assert.That(Resolve("\"id\":\"43\"").Error, Is.EqualTo(L10n.Format("Dan", "resolve.songNotFound", "43")));
+            // The site says when the block cannot be played for the course.
+            Assert.That(resolver.Resolve(SiteCourse("[{\"chart\":{\"source\":\"fanmade\",\"id\":\"42\",\"side\":\"single\"},\"available\":false}]")).Error, Is.EqualTo(L10n.Format("Dan", "resolve.songChanged", "42")));
+            Assert.That(Resolve("\"id\":\"42\",\"side\":\"p2\"").Error, Is.EqualTo(L10n.Format("Dan", "resolve.noChart", L10n.Get("Common", "difficulty.oni"), "42")));
+            Assert.That(Resolve("\"id\":\"42\",\"course\":\"Hard\"").Error, Is.EqualTo(L10n.Format("Dan", "resolve.noChart", L10n.Get("Common", "difficulty.hard"), "42")));
             var offline = new DanCourseResolver(Array.Empty<SongDefinition>(), null);
-            Assert.That(offline.Resolve(DanCourse.Parse(Course("[{\"chart\":{\"id\":\"42\"}}]"), "https://example.test")).Error,
-                Is.EqualTo(L10n.Format("Dan", "resolve.songNotFound", "42")), "Not signed in to the server: nothing is found.");
+            Assert.That(offline.Resolve(SiteCourse("[{\"chart\":{\"source\":\"fanmade\",\"id\":\"42\"}}]")).Error,
+                Is.EqualTo(L10n.Format("Dan", "resolve.songNotFound", "42")), "No song list: nothing is found.");
         }
 
         [Test]
@@ -290,15 +302,15 @@ namespace OurTaiko.Tests
             // The downloaded file, as SongLoadingScene leaves it before the chart is parsed.
             var chart = new TextAsset("TITLE:Online\nBPM:120\nSTYLE:Double\nCOURSE:Oni\nLEVEL:7\n#START P1\n1,\n#END\nCOURSE:Oni\nLEVEL:8\n#START P2\n11,\n#END\n");
             created.Add(chart); song.chart = chart;
-            var resolver = new DanCourseResolver(Array.Empty<SongDefinition>(), (server, id) => id == "42" ? song : null);
-            DanResolvedSong Resolve(string chart) => resolver.Resolve(DanCourse.Parse(Course("[{\"chart\":" + chart + "}]"), "https://example.test")).Songs.Single();
+            var resolver = new DanCourseResolver(Array.Empty<SongDefinition>(), (source, id) => id == "42" ? song : null);
+            DanResolvedSong Resolve(string chart) => resolver.Resolve(SiteCourse("[{\"chart\":{\"source\":\"fanmade\"," + chart + "}}]")).Songs.Single();
 
-            var pinned = Resolve("{\"id\":\"42\",\"side\":\"p2\"}");
+            var pinned = Resolve("\"id\":\"42\",\"side\":\"p2\"");
             Assert.That((pinned.Course, pinned.Side, pinned.Level, pinned.ChartHash), Is.EqualTo(("Oni", "p2", 8, "v1:" + Hash2)));
             Assert.That(pinned.Song.ParseBlock(pinned.Course, pinned.Side).Level, Is.EqualTo(8), "the run plays the pinned block, not the seat's p1");
             Assert.That(pinned.Song.Parse(pinned.Course, "p1").Level, Is.EqualTo(7), "the seat's own choice would have been p1");
 
-            var unpinned = Resolve("{\"id\":\"42\"}");
+            var unpinned = Resolve("\"id\":\"42\"");
             Assert.That((unpinned.Side, unpinned.Level), Is.EqualTo(("p1", 7)), "without a pin, the 1P seat's block");
         }
 
@@ -306,6 +318,7 @@ namespace OurTaiko.Tests
         public void TheLoaderReadsLocalFoldersAndListsABrokenCourse()
         {
             string root = Path.Combine(Path.GetTempPath(), "OurTaikoDanTests-" + Guid.NewGuid().ToString("N"));
+            DanRecordStore.Shared = new DanRecordStore(Path.Combine(root, GameDatabase.FileName));
             try
             {
                 string dan = Path.Combine(root, DanCourseLoader.LocalFolder);
@@ -320,7 +333,34 @@ namespace OurTaiko.Tests
                 Assert.That(local[1].IsPlayable, Is.False);
                 Assert.That(local[1].Course.Title("en"), Is.EqualTo("broken"));
             }
-            finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            finally { DanRecordStore.Shared = null; if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        [Test]
+        public void TheSitesPacksKeepTheirOrderAndOneThatCannotBeReadIsLeftOut()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "OurTaikoDanTests-" + Guid.NewGuid().ToString("N"));
+            DanRecordStore.Shared = new DanRecordStore(Path.Combine(root, GameDatabase.FileName));
+            try
+            {
+                var resolver = new DanCourseResolver(null, (source, id) => null);
+                Assert.That(DanCourseLoader.LoadPacks(null, resolver), Is.Empty, "None read from the site yet.");
+                string Dan(string id, string rest) => "{\"id\":\"" + id + "\",\"title\":{\"ja\":\"" + id + "\"},\"exams\":[]," + rest + "}";
+                const string song = "\"songs\":[{\"chart\":{\"source\":\"official\",\"id\":\"1\",\"course\":\"Oni\"}}]";
+                var packs = DanCourseLoader.LoadPacks(Newtonsoft.Json.Linq.JArray.Parse(
+                    "[{\"id\":\"b\",\"title\":{\"ja\":\"段位道場 2026\",\"en\":\"Dan-i Dojo 2026\"},\"description\":{\"en\":\"The arcade's\"},\"formal\":true,\"dans\":["
+                    + Dan("2", song + ",\"formal\":true,\"official\":true,\"code\":\"ab12cd\",\"rewards\":{\"dan\":20}") + "," + Dan("broken", "\"songs\":[]") + "," + Dan("1", song) + "]},"
+                    + "7,{\"id\":\"nothing\"},{\"id\":\"a\",\"title\":{\"ja\":\"新人\"},\"formal\":false,\"dans\":[]}]"), resolver);
+                Assert.That(packs.Select(p => (p.Id, p.Formal, p.Title("en"), p.Description("zh"))), Is.EqualTo(new[]
+                    { ("b", true, "Dan-i Dojo 2026", "The arcade's"), ("a", false, "新人", "") }));
+                Assert.That(packs[0].Courses.Select(c => c.Course.Id), Is.EqualTo(new[] { "2", "broken", "1" }), "In the pack's own order.");
+                var first = packs[0].Courses[0].Course;
+                Assert.That((first.IsLocal, first.Formal, first.Code, first.DanIndex), Is.EqualTo((false, true, "AB12CD", 20)));
+                Assert.That(packs[0].Courses[1].Error, Is.Not.Null.And.Not.Empty);
+                Assert.That(packs[0].Courses[1].Course.Title("ja"), Is.EqualTo("broken"), "Listed by its name, with the reason.");
+                Assert.That(packs[0].Courses[2].Course.Formal, Is.False);
+            }
+            finally { DanRecordStore.Shared = null; if (Directory.Exists(root)) Directory.Delete(root, true); }
         }
     }
 }

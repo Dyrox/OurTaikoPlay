@@ -566,114 +566,165 @@ namespace OurTaiko.Tests
             Assert.That(PlayerInfo.FromJson(kept.ToJson()).ProfileLayers, Is.EqualTo(told), "player.json keeps them.");
         }
 
-        [Test]
-        public void AnAttemptGoesToDanResultsWithItsSongsScores()
+        /// <summary>The fixture as the site, its two sources loaded; with a user, 1P signed in to it.</summary>
+        OnlineEndpoint[] Site(string user = null, string password = "katsu")
         {
-            fixture.Dans = Newtonsoft.Json.Linq.JArray.Parse("[]");
-            fixture.DanProfileReply = Newtonsoft.Json.Linq.JObject.Parse("{\"granted\":{}}");
-            var e = Catalog();
-            SignIn(e, 0, "don", "katsu");
-            var listed = client.Chart(e.Id, chart.Id);
-            var record = new PlayRecord { Speed = 20 };
-            record.Inputs.Add((10, 1));
-            // The score is not queued on its own: it is part of the attempt, with what it was played on.
-            var score = client.DanAttemptScore(fixture.BaseUrl, listed, (int)Difficulty.Oni, new OnlineScore { Good = 2, MaxCombo = 2, ClearStatus = 1 }, record, "single");
-            Assert.That(client.UploadQueue.Pending(e.AccountIdOf(0)), Is.Empty);
-            Assert.That((long)score["difficultyId"], Is.EqualTo(chart.BlockId("Oni")));
-            Assert.That((string)score["audioHash"], Is.EqualTo(listed.AudioHash));
-            Assert.That((string)score["chartHash"], Is.Not.Empty);
-            Assert.That((int)score["replay_data"]["options"]["speed"], Is.EqualTo(20));
-            Assert.That(client.DanAttemptScore("https://elsewhere.example", listed, (int)Difficulty.Oni, new OnlineScore(), null, "single"), Is.Null, "Another server's attempt does not take it.");
-            Assert.That(client.Best(listed, (int)Difficulty.Oni, 0, "single"), Is.Null);
-            client.SubmitDanAttempt(fixture.BaseUrl, "7", 2, 2, new[] { score, null });
-            Drain();
-            var sent = fixture.DanAttempts.Single().Body;
-            Assert.That(fixture.DanAttemptPaths.Single(), Is.EqualTo("/api/v2/game/dan-results"));
-            Assert.That(sent.ContainsKey("songsPlayed"), Is.False, "The scores say how many songs were played.");
-            var scores = (Newtonsoft.Json.Linq.JArray)sent["scores"];
-            Assert.That((int)scores[0]["good"], Is.EqualTo(2));
-            // No score goes with it: the server works it out from the counts ("score" is deprecated).
-            Assert.That(((Newtonsoft.Json.Linq.JObject)scores[0]).ContainsKey("score"), Is.False);
-            Assert.That(scores[1].Type, Is.EqualTo(Newtonsoft.Json.Linq.JTokenType.Null));
-            Assert.That(fixture.AcceptedScores, Is.Empty, "Nothing went to /game/scores.");
-            // What the server saved is the account's score from then on: two 良 of four notes.
-            Assert.That(client.Best(listed, (int)Difficulty.Oni, 0, "single")?.Score, Is.EqualTo(500000));
-            // One entry a song played, whatever was given.
-            client.SubmitDanAttempt(fixture.BaseUrl, "7", 2, 2, new[] { score });
-            Drain();
-            var padded = (Newtonsoft.Json.Linq.JArray)fixture.DanAttempts.Last().Body["scores"];
-            Assert.That(padded.Count, Is.EqualTo(2));
-            Assert.That(padded[1].Type, Is.EqualTo(Newtonsoft.Json.Linq.JTokenType.Null));
-            Assert.That(fixture.DanAttemptPaths, Is.All.EqualTo("/api/v2/game/dan-results"));
-            // An attempt a version before this one left in the queue, a count of songs, still goes
-            // where that form is taken.
-            client.DanQueue.Enqueue(e.AccountIdOf(0), "0123456789abcdef0123456789abcdef", "{\"courseId\":\"7\",\"verdict\":1,\"songsPlayed\":1}");
-            client.RetryNow();
-            Drain();
-            Assert.That(fixture.DanAttemptPaths.Last(), Is.EqualTo("/api/v2/game/dan-attempts"));
-            Assert.That((int)fixture.DanAttempts.Last().Body["songsPlayed"], Is.EqualTo(1));
+            fixture.SiteSources = new[] { "fanmade", "official" };
+            var site = new[] { client.Add(fixture.Source("fanmade", "https://fanmade.example")), client.Add(fixture.Source("official", "https://database.example")) };
+            Assert.That(Run(() => client.LoadSiteAsync(site)), Is.All.Null);
+            if (user == null) return site;
+            var account = Run(() => center.LoginAsync(user, password, "Test"));
+            string service = site[0].SsoService, session = Run(() => center.TradeAsync(account.Token, service));
+            Run(() => client.UseAccountAsync(site, 0, session, account.UserId, account.Nickname, c => center.TradeAsync(account.Token, service, c)));
+            return site;
         }
 
         [Test]
-        public void ServerCoursesComeWithTheCatalogAndAttemptsGoUpWithTheirAward()
+        public void AnAttemptGoesToTheSiteWithTheScoresOfBothSources()
         {
-            fixture.Dans = Newtonsoft.Json.Linq.JArray.Parse("[{\"format\":1,\"id\":\"7\",\"title\":{\"ja\":\"十段\"},\"color\":3,\"official\":true," +
-                "\"songs\":[{\"chart\":{\"id\":\"" + chart.Id + "\",\"course\":\"Oni\"},\"title\":\"Fixture Song\"}]," +
-                "\"exams\":[{\"type\":\"gauge\",\"range\":\"more\",\"value\":[100]}],\"rewards\":{\"dan\":20}}]");
-            fixture.DanProfileReply = Newtonsoft.Json.Linq.JObject.Parse("{\"granted\":{\"dan\":{\"index\":20,\"verdict\":4,\"upgraded\":true},\"titles\":[{\"id\":\"m\",\"name\":\"太鼓の達人\",\"new\":true}]},\"nameplate\":{}}");
-            var e = Catalog();
-            var listed = client.Dans.Single();
-            Assert.That(listed.Server, Is.EqualTo(fixture.BaseUrl));
-            Assert.That((string)listed.Dans[0]["id"], Is.EqualTo("7"));
-            // Kept apart from the answer: a node of it would hold the whole catalog in memory.
-            Assert.That(listed.Dans.Parent, Is.Null);
-            var entries = DanCourseLoader.LoadServer(listed.Server, listed.Dans, new DanCourseResolver(Array.Empty<SongDefinition>(), (server, id) => null));
-            Assert.That(entries.Single().Course.Id, Is.EqualTo("7"));
-            Assert.That(entries.Single().Course.DanIndex, Is.EqualTo(20));
+            var site = Site("don");
+            OnlineChart fanmade = client.Chart(site[0].Id, chart.Id), official = client.Chart(site[1].Id, chart.Id);
+            var record = new PlayRecord { Speed = 20 };
+            record.Inputs.Add((10, 1));
+            // The scores are not queued on their own: they are part of the attempt, each with its source
+            // and what it was played on.
+            var first = client.DanAttemptScore(fanmade, (int)Difficulty.Oni, new OnlineScore { Good = 2, MaxCombo = 2, ClearStatus = 1 }, record, "single");
+            var second = client.DanAttemptScore(official, (int)Difficulty.Oni, new OnlineScore { Good = 1, MaxCombo = 1 }, null, "p2");
+            Assert.That(site.Select(e => client.UploadQueue.Pending(e.AccountIdOf(0)).Length), Is.All.Zero);
+            Assert.That(((string)first["source"], (long)first["difficultyId"]), Is.EqualTo(("fanmade", chart.BlockId("Oni"))));
+            Assert.That(((string)second["source"], (long)second["difficultyId"]), Is.EqualTo(("official", chart.BlockId("Oni", "P2"))));
+            Assert.That((string)first["audioHash"], Is.EqualTo(fanmade.AudioHash));
+            Assert.That((string)first["chartHash"], Is.Not.Empty);
+            Assert.That((int)first["replay_data"]["options"]["speed"], Is.EqualTo(20));
+            Assert.That(client.DanAttemptScore(new OnlineChart { Server = "elsewhere" }, (int)Difficulty.Oni, new OnlineScore(), null, "single"), Is.Null, "A chart of no source of the site.");
 
-            Assert.That(client.SubmitDanAttempt(fixture.BaseUrl, "7", 4, 1), Is.Null, "A guest uploads nothing.");
-            SignIn(e, 0, "don", "katsu");
-            string key = client.SubmitDanAttempt(fixture.BaseUrl + "/", "7", 4, 1);
-            Assert.That(key, Is.Not.Null);
+            // Three songs played, the last without a score to give.
+            string key = client.SubmitDanAttempt("7", 2, 3, new[] { first, second });
             Drain();
+            Assert.That(fixture.DanAttemptPaths, Is.EqualTo(new[] { "/api/v2/game/dan-results" }), "Once, to the site itself.");
+            Assert.That(fixture.DanAttemptKeys.Single(), Is.EqualTo(key));
             var sent = fixture.DanAttempts.Single();
             Assert.That(sent.User, Is.EqualTo("don"));
-            Assert.That((string)sent.Body["courseId"], Is.EqualTo("7"));
-            Assert.That((int)sent.Body["verdict"], Is.EqualTo(4));
-            // A song without a score of its own is still a song played.
-            Assert.That(sent.Body.ContainsKey("songsPlayed"), Is.False);
-            Assert.That(((Newtonsoft.Json.Linq.JArray)sent.Body["scores"]).Single().Type, Is.EqualTo(Newtonsoft.Json.Linq.JTokenType.Null));
-            Assert.That(fixture.DanAttemptPaths.Single(), Is.EqualTo("/api/v2/game/dan-results"));
-            var award = client.Award(key);
-            Assert.That((int)award.Profile["granted"]["dan"]["index"], Is.EqualTo(20));
-            Assert.That(client.DanQueue.Pending(e.AccountIdOf(0)), Is.Empty);
+            Assert.That(((string)sent.Body["courseId"], (int)sent.Body["verdict"], sent.Body.Count), Is.EqualTo(("7", 2, 3)));
+            var scores = (Newtonsoft.Json.Linq.JArray)sent.Body["scores"];
+            Assert.That(scores.Take(2).Select(s => ((string)s["source"], (int)s["good"])), Is.EqualTo(new[] { ("fanmade", 2), ("official", 1) }));
+            // No score goes with them: the server works it out from the counts ("score" is deprecated).
+            Assert.That(((Newtonsoft.Json.Linq.JObject)scores[0]).ContainsKey("score"), Is.False);
+            Assert.That((scores.Count, scores[2].Type), Is.EqualTo((3, Newtonsoft.Json.Linq.JTokenType.Null)), "One entry a song played.");
+            Assert.That(fixture.AcceptedScores, Is.Empty, "Nothing went to /game/scores.");
+            // What the site saved is the account's score from then on, each on its own source.
+            Assert.That(client.Best(fanmade, (int)Difficulty.Oni, 0, "single")?.Score, Is.EqualTo(500000));
+            Assert.That(client.Best(official, (int)Difficulty.Oni, 0, "p2")?.Score, Is.EqualTo(250000));
+            Assert.That(client.Best(official, (int)Difficulty.Oni, 0, "single"), Is.Null);
+        }
 
-            // A server that cannot reach Profile still records the attempt; the game says it comes later
-            // and sends the attempt again, so that the server asks Profile again.
+        [Test]
+        public void AttemptsWaitInTheQueueUntilTheSiteTakesThemWithTheirAward()
+        {
+            fixture.DanProfileReply = Newtonsoft.Json.Linq.JObject.Parse("{\"granted\":{\"dan\":{\"index\":20,\"verdict\":4,\"upgraded\":true}},\"nameplate\":{}}");
+            Site();
+            Assert.That(client.SubmitDanAttempt("7", 4, 1), Is.Null, "A guest uploads nothing.");
+            var site = Site("don");
+            string queue = site[0].SiteAccountIdOf(0);
+            Assert.That(site[1].SiteAccountIdOf(0), Is.EqualTo(queue));
+            Assert.That(site.Select(e => e.AccountIdOf(0)), Has.None.EqualTo(queue), "Apart from what older versions queued.");
+            string key = client.SubmitDanAttempt("7", 4, 1);
+            Drain();
+            Assert.That((int)client.Award(key).Profile["granted"]["dan"]["index"], Is.EqualTo(20));
+            Assert.That(client.DanQueue.Pending(queue), Is.Empty);
+
+            // A site that cannot give the award yet still records the attempt; the game sends the
+            // attempt again, so that it is asked for again.
             var granted = fixture.DanProfileReply;
             fixture.DanProfileReply = null;
-            string later = client.SubmitDanAttempt(fixture.BaseUrl, "7", 1, 1);
+            string later = client.SubmitDanAttempt("7", 1, 1);
             Drain();
             Assert.That(client.Award(later).Profile, Is.Null);
             Assert.That(client.Award(later).Error, Does.Contain("unreachable"));
-            Assert.That(client.DanQueue.Pending(e.AccountIdOf(0)).Single().Key, Is.EqualTo(later));
-            int uploads = fixture.DanAttempts.Count;
+            Assert.That(client.DanQueue.Pending(queue).Single().Key, Is.EqualTo(later));
             fixture.DanProfileReply = granted;
             Drain();
-            Assert.That(fixture.DanAttempts.Count, Is.GreaterThan(uploads));
-            Assert.That((int)fixture.DanAttempts.Last().Body["verdict"], Is.EqualTo(1));
             Assert.That(client.Award(later).Profile, Is.Not.Null);
-            Assert.That(client.DanQueue.Pending(e.AccountIdOf(0)), Is.Empty);
+            Assert.That(client.DanQueue.Pending(queue), Is.Empty);
 
-            // While the server is down the attempt waits in the queue.
+            // While the site is down the attempt waits, also through a restart of the game, and goes up
+            // as it was queued.
             fixture.Fail["/api/v2/game/dan-results"] = 503;
-            string waiting = client.SubmitDanAttempt(fixture.BaseUrl, "7", 2, 1);
+            string waiting = client.SubmitDanAttempt("7", 2, 1);
             Drain();
             Assert.That(client.Award(waiting), Is.Null);
-            Assert.That(client.DanQueue.Pending(e.AccountIdOf(0)).Length, Is.EqualTo(1));
+            client.Dispose();
+            client = new OnlineClient(cache);
             fixture.Fail.TryRemove("/api/v2/game/dan-results", out _);
+            Site("don");
             Drain();
             Assert.That(client.Award(waiting), Is.Not.Null);
+            Assert.That(fixture.DanAttemptKeys.Last(), Is.EqualTo(waiting));
+            Assert.That((int)fixture.DanAttempts.Last().Body["verdict"], Is.EqualTo(2));
+        }
+
+        /// <summary>
+        /// Attempts a version from before the site's own courses left in the queue, under the account of
+        /// one source, still go to that source in the form it takes.
+        /// </summary>
+        [Test]
+        public void AttemptsOlderVersionsQueuedGoToTheirSource()
+        {
+            var site = Site("don");
+            client.DanQueue.Enqueue(site[1].AccountIdOf(0), "0123456789abcdef", "{\"courseId\":\"7\",\"verdict\":3,\"scores\":[{\"difficultyId\":" + chart.BlockId("Oni") + ",\"good\":2,\"ok\":0,\"bad\":0,\"drumroll\":0,\"max_combo\":2}]}");
+            // From still earlier: a count of songs.
+            client.DanQueue.Enqueue(site[0].AccountIdOf(0), "fedcba9876543210", "{\"courseId\":\"7\",\"verdict\":1,\"songsPlayed\":1}");
+            Drain();
+            Assert.That(fixture.DanAttemptPaths, Is.EquivalentTo(new[] { "/api/v2/sources/official/game/dan-results", "/api/v2/sources/fanmade/game/dan-attempts" }));
+            Assert.That(fixture.DanAttemptKeys, Is.EquivalentTo(new[] { "0123456789abcdef", "fedcba9876543210" }));
+            Assert.That(client.Best(client.Chart(site[1].Id, chart.Id), (int)Difficulty.Oni, 0, "single")?.Score, Is.EqualTo(500000), "Its score is of that source.");
+            Assert.That(site.Select(e => client.DanQueue.Pending(e.AccountIdOf(0)).Length), Is.All.Zero);
+        }
+
+        [Test]
+        public void TheSitesPacksComeWithTheSongListsAndACourseByItsCode()
+        {
+            Assert.That(client.DanPacks, Is.Null);
+            Assert.That(Assert.Catch<OnlineException>(() => Run(() => client.DanByCodeAsync("AB12CD"))).Message, Is.EqualTo("SERVER_NOT_CONNECTED"));
+            fixture.DanPacks = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"p\",\"dans\":[{\"id\":\"7\",\"code\":\"AB12CD\"}]}]");
+            fixture.UnlistedDans = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"8\",\"code\":\"ZZZZZZ\"}]");
+            const string route = "GET /api/v2/game/dans";
+            int Asked() => fixture.Requests.Count(r => r == route);
+
+            // A site that keeps the packs waiting holds up neither the song lists nor what else is asked of it.
+            using var answer = new System.Threading.ManualResetEventSlim();
+            fixture.CustomRequest = context =>
+            {
+                if (context.Request.Url.AbsolutePath == "/api/v2/game/dans") answer.Wait(TimeSpan.FromSeconds(30));
+                return false;
+            };
+            fixture.Fail["/api/v2/game/dans"] = 500;
+            var load = Task.Run(() => Site());
+            Assert.That(load.Wait(TimeSpan.FromSeconds(5)), Is.True, "The song lists waited for the packs.");
+            var site = load.Result;
+            Assert.That(Task.Run(() => client.LoadCatalogAsync(site[0])).Wait(TimeSpan.FromSeconds(5)), Is.True, "The packs' request holds the transport.");
+            Assert.That(client.DanPacksNow, Is.EqualTo(OnlineClient.DanPacksState.Loading));
+            var again = client.LoadDanPacksAsync();
+            answer.Set();
+            Run(() => again);
+            Assert.That(Asked(), Is.EqualTo(1), "Asked twice, sent once.");
+            Assert.That((client.DanPacks, client.DanPacksNow), Is.EqualTo(((Newtonsoft.Json.Linq.JArray)null, OnlineClient.DanPacksState.Failed)));
+
+            // Failed once, they can be asked for by themselves.
+            fixture.Fail.TryRemove("/api/v2/game/dans", out _);
+            Run(() => client.LoadDanPacksAsync());
+            Assert.That((string)client.DanPacks.Single()["id"], Is.EqualTo("p"));
+            Assert.That((string)Run(() => client.DanByCodeAsync("ZZZZZZ"))["id"], Is.EqualTo("8"), "In a pack or not.");
+            Assert.That(Assert.Catch<HttpStatusException>(() => Run(() => client.DanByCodeAsync("NOSUCH"))).Status, Is.EqualTo(404));
+
+            // Packs that cannot be read leave the ones there were, and the song lists load all the same.
+            fixture.Fail["/api/v2/game/dans"] = 500;
+            fixture.Charts.Add(new OnlineFixture.Chart { Tja = chart.Tja, Audio = chart.Audio });
+            Assert.That(Run(() => client.LoadSiteAsync(site)), Is.All.Null);
+            Assert.That(site.Select(e => e.ChartCount), Is.All.EqualTo(2));
+            Run(() => client.LoadDanPacksAsync());
+            Assert.That((string)client.DanPacks.Single()["id"], Is.EqualTo("p"));
+            Assert.That(client.DanPacksNow, Is.EqualTo(OnlineClient.DanPacksState.Loaded));
         }
 
         [Test]
@@ -693,6 +744,63 @@ namespace OurTaiko.Tests
             Assert.That(client.Best(listed, (int)Difficulty.Oni, 1, "p2")?.Score, Is.EqualTo(500000));
             Assert.That(e.Seats[0].ScoreCount, Is.EqualTo(2));
             Assert.That(e.Seats[1].ScoreCount, Is.EqualTo(2));
+        }
+
+        /// <summary>
+        /// Another player taking the seat while an upload pass is on its way: what the first one had
+        /// queued is not sent as theirs, and what was sent is not theirs either.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void WhatIsLeftInAQueueIsNotSentAsThePlayerWhoTookTheSeat(bool attempts)
+        {
+            var site = Site("don");
+            var listed = client.Chart(site[0].Id, chart.Id);
+            string queue = attempts ? site[0].SiteAccountIdOf(0) : site[0].AccountIdOf(0);
+            string[] Waiting() => attempts ? client.DanQueue.Pending(queue).Select(q => q.Key).ToArray() : client.UploadQueue.Pending(queue).Select(q => q.Key).ToArray();
+            string route = attempts ? "/api/v2/game/dan-results" : "/api/v2/sources/fanmade/game/scores";
+            using var sending = new System.Threading.ManualResetEventSlim();
+            using var answer = new System.Threading.ManualResetEventSlim();
+            fixture.CustomRequest = context =>
+            {
+                if (context.Request.HttpMethod != "POST" || context.Request.Url.AbsolutePath != route || sending.IsSet) return false;
+                sending.Set();
+                answer.Wait(TimeSpan.FromSeconds(10));
+                return false;
+            };
+            for (int i = 0; i < 2; i++)
+            {
+                var score = new OnlineScore { Good = i + 1, MaxCombo = i + 1 };
+                if (attempts) client.SubmitDanAttempt("7", 2, 1, new[] { client.DanAttemptScore(listed, (int)Difficulty.Oni, score, null, "single") });
+                else client.Submit(listed, (int)Difficulty.Oni, score, side: "single");
+            }
+            Assert.That(sending.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            // The sign-in waits for the request under way, and is next in line after it.
+            var account = Run(() => center.LoginAsync("ka", "don", "Test"));
+            string session = Run(() => center.TradeAsync(account.Token, site[0].SsoService));
+            using var waiting = new System.Threading.ManualResetEventSlim();
+            var signIn = Task.Run(() =>
+            {
+                var use = client.UseAccountAsync(site, 0, session, account.UserId, account.Nickname, null);
+                waiting.Set();
+                return use;
+            });
+            Assert.That(waiting.Wait(TimeSpan.FromSeconds(10)), Is.True);
+            answer.Set();
+            Run(() => signIn);
+            Drain();
+
+            var users = attempts ? fixture.DanAttempts.Select(a => a.User) : fixture.AcceptedUsers;
+            Assert.That(users, Is.EqualTo(new[] { "don" }));
+            Assert.That(Waiting().Length, Is.EqualTo(1), "The second waits for its own player.");
+            Assert.That(site.Select(e => e.Seats[0].ScoreCount), Is.All.Zero, "The first one's score is not the new player's.");
+
+            var back = Run(() => center.LoginAsync("don", "katsu", "Test"));
+            session = Run(() => center.TradeAsync(back.Token, site[0].SsoService));
+            Run(() => client.UseAccountAsync(site, 0, session, back.UserId, back.Nickname, null));
+            Drain();
+            Assert.That(users, Is.EqualTo(new[] { "don", "don" }));
+            Assert.That(Waiting(), Is.Empty);
         }
 
         [Test]

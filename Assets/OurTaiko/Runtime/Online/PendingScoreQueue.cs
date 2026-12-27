@@ -72,9 +72,10 @@ namespace OurTaiko.Online
     }
 
     /// <summary>
-    /// 段位 attempts waiting for their server (POST /api/v2/game/dan-results), in the same file as
-    /// the scores. Endpoint is the account's queue key (OnlineEndpoint.AccountIdOf). Its rows are
-    /// PendingDanAttempt.
+    /// 段位 attempts waiting to be sent, in the same file as the scores. Endpoint is the account's queue
+    /// key, and says where the attempt goes: on the site (OnlineEndpoint.SiteAccountIdOf), to the
+    /// site's route; on one of its sources (AccountIdOf), under which versions before the site had
+    /// courses of its own queued them, to that source's. Its rows are PendingDanAttempt.
     /// </summary>
     public sealed class PendingDanQueue
     {

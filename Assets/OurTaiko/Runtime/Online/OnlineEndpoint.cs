@@ -172,6 +172,12 @@ namespace OurTaiko.Online
             return Sha256Hex(Encoding.UTF8.GetBytes(Config.baseUrl + "\n" + (user.Length > 0 ? "sso:" + user : "")));
         }
 
+        /// <summary>
+        /// The key what a seat sends to the site itself is queued under (its 段位 attempts): its account
+        /// center user on the site, the same through each of the site's sources.
+        /// </summary>
+        public string SiteAccountIdOf(int seat) => Sha256Hex(Encoding.UTF8.GetBytes(Config.site + "\nsso:" + Seats[seat].UserId));
+
         public OnlineEndpoint(ServerConfig config)
         {
             Config = new ServerConfig { name = config.name ?? "", baseUrl = (config.baseUrl ?? "").TrimEnd('/'), api = (config.api ?? "").TrimEnd('/'),
@@ -242,20 +248,21 @@ namespace OurTaiko.Online
         /// <param name="path">The site's own ("/api/v2/game/sources").</param>
         /// <param name="body">A POST with this JSON instead of a GET.</param>
         /// <param name="method">null is GET, or POST with a body.</param>
+        /// <param name="key">Sent as the Idempotency-Key.</param>
         public async Task<string> SiteRequestAsync(string path, CancellationToken cancel = default, string bearer = "", string body = "",
-            HttpMethod method = null)
-            => new UTF8Encoding(false).GetString(await SiteRequestBytesAsync(path, cancel, bearer, body, method));
+            HttpMethod method = null, string key = "")
+            => new UTF8Encoding(false).GetString(await SiteRequestBytesAsync(path, cancel, bearer, body, method, key));
 
         /// <summary>SiteRequestAsync's answer as its bytes (UTF-8), for one read as it goes by (CatalogAnswer).</summary>
         public Task<byte[]> SiteRequestBytesAsync(string path, CancellationToken cancel = default, string bearer = "", string body = "",
-            HttpMethod method = null)
-            => SendAsync(Config.site + path, path, body ?? "", "", DefaultLimit, cancel, null, bearer ?? "", 60, method);
+            HttpMethod method = null, string key = "")
+            => SendAsync(Config.site + path, path, body ?? "", key, DefaultLimit, cancel, null, bearer ?? "", 60, method);
 
         /// <summary>A request to the site with a seat's session, renewed like AuthorizedAsync's.</summary>
         public async Task<string> AuthorizedSiteAsync(string path, int seat, CancellationToken cancel = default, string body = "",
-            HttpMethod method = null)
+            HttpMethod method = null, string key = "")
         {
-            Task<string> Send(string token) => SiteRequestAsync(path, cancel, token, body, method);
+            Task<string> Send(string token) => SiteRequestAsync(path, cancel, token, body, method, key);
             var session = Seats[seat].Session;
             return session == null ? await Send("") : await session.SendAsync(Send, cancel);
         }
