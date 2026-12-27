@@ -20,9 +20,11 @@ namespace OurTaiko
     /// The schema's version is PRAGMA user_version. Opening runs the steps from the file's version up
     /// to Version in one transaction, so another connection sees the file before or after them, never
     /// in between. A file from a newer game (a higher version) is left as it is: sqlite-net ignores
-    /// columns it does not know. It does need its tables: a game from before version 9 finds no
-    /// DanAttempts in a file this one has opened, and can neither show nor keep 段位 records in it. The
-    /// song scores and the queued uploads it reads as before.
+    /// columns it does not know. It does need its tables, and a game from before version 9 finds no
+    /// DanAttempts in a file this one has opened: its 段位 select throws "no such table" as it reads a
+    /// course's bests, and its 段位 result as it records the attempt, which comes before the uploads, so
+    /// neither that attempt nor the scores of its songs are sent. Plays of single songs and what was
+    /// queued before are not affected.
     /// </summary>
     public sealed class GameDatabase
     {
@@ -116,7 +118,8 @@ namespace OurTaiko
         /// <summary>
         /// 8 → 9: the 段位 attempts move from DanAttempts to DanRecords, which says what each was an
         /// attempt at instead of a hash of it (DanRecordStore). The hash cannot be read back, so every
-        /// row takes it along (legacyKey) until its course is read again.
+        /// row takes it along (legacyKey) until its course is read again. DanAttempts goes with it, and
+        /// with that 段位 play in an older game on the same file (see the class).
         /// </summary>
         static void MoveDanAttempts(SQLiteConnection db)
         {
