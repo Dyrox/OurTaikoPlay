@@ -67,15 +67,15 @@ namespace OurTaiko
         public int DanIndexMax => Current == null ? -1 : Current.Courses.Select(c => c.Course.DanIndex).DefaultIfEmpty(-1).Max();
 
         /// <summary>
-        /// Puts a pack of Packs (null: none) on the ribbon. A course it lists itself is shown as it lists
-        /// it, not as a code fetched it earlier.
+        /// Puts a pack of Packs (null: none) on the ribbon. A course fetched by its code is shown as the
+        /// packs list it when one does, this pack or another: they are read again, its answer is not.
         /// </summary>
         public void Open(DanPack pack)
         {
             Current = pack;
             courses.Clear();
             if (pack != null) courses.AddRange(pack.Courses);
-            if (byCode.TryGetValue(Key, out var added)) courses.AddRange(added.Where(c => !courses.Exists(x => Same(x, c))).ToList());
+            if (byCode.TryGetValue(Key, out var added)) courses.AddRange(added.Where(c => !courses.Exists(x => Same(x, c))).Select(c => Listed(c) ?? c).ToList());
             courses.Add(more);
         }
 
@@ -99,17 +99,24 @@ namespace OurTaiko
         }
 
         /// <summary>
-        /// A course a code has just fetched joins the open pack's ribbon before 「更多」. One the pack lists
-        /// takes its place there, being the later of the two until the pack is read again. Returns its index.
+        /// A course a code has just fetched joins the open pack's ribbon before 「更多」, unless the pack lists
+        /// it. In every pack that does, it takes the listed one's place, being the later of the two until
+        /// the packs are read again. Returns its index.
         /// </summary>
         public int Insert(DanCourseEntry entry)
         {
-            int listed = Current != null ? Current.Courses.FindIndex(c => Same(c, entry)) : -1;
-            if (listed >= 0) Current.Courses[listed] = entry;
-            else Keep(Key, entry);
+            foreach (var pack in Packs)
+            {
+                int listed = pack.Courses.FindIndex(c => Same(c, entry));
+                if (listed >= 0) pack.Courses[listed] = entry;
+            }
+            if (Current == null || !Current.Courses.Contains(entry)) Keep(Key, entry);
             Open(Current);
             return courses.IndexOf(entry);
         }
+
+        /// <summary>The course as a pack lists it; null when none does.</summary>
+        DanCourseEntry Listed(DanCourseEntry entry) => Packs.SelectMany(p => p.Courses).FirstOrDefault(c => Same(c, entry));
 
         /// <summary>Keeps a fetched course with a pack, in place of what was fetched of it before.</summary>
         void Keep(string pack, DanCourseEntry entry)

@@ -82,6 +82,27 @@ namespace OurTaiko.Tests
         }
 
         [Test]
+        public void ACodesCourseOfAnotherPackIsShownAsThatPackListsItOnceReadAgain()
+        {
+            var byCode = new Dictionary<string, List<DanCourseEntry>>();
+            var formal = Pack("2026", true, Course("a"));
+            var fan = Pack("fan", false, Course("f"));
+            var shelf = new DanPackShelf(new[] { formal, fan }, Local(), "更多", byCode);
+            var fetched = Course("f");
+            Assert.That(shelf.Insert(fetched), Is.EqualTo(1));
+            Assert.That(shelf.Courses[1], Is.SameAs(fetched), "Later than its own pack's.");
+            shelf.Open(fan);
+            Assert.That(shelf.Courses[0], Is.SameAs(fetched), "One course, the same wherever it is listed.");
+
+            // A song of it has been given another chart: the new packs say so, the old answer to the code does not.
+            var changed = Course("f");
+            changed.Error = "changed";
+            shelf = new DanPackShelf(new[] { Pack("2026", true, Course("a")), Pack("fan", false, changed) }, Local(), "更多", byCode, c => c);
+            Assert.That(Ids(shelf), Is.EqualTo(new[] { "a", "f", DanPackShelf.MoreId }));
+            Assert.That(shelf.Courses[1], Is.SameAs(changed));
+        }
+
+        [Test]
         public void ComingBackFromAPlayOpensThePackAndTheCourseLeft()
         {
             var byCode = new Dictionary<string, List<DanCourseEntry>>();
