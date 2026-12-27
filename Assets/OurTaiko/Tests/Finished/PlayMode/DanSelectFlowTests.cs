@@ -263,6 +263,15 @@ namespace OurTaiko.Tests
             Assert.That(scene.Courses.Select(c => c.Course.Id), Is.EqualTo(new[] { "kyu", "shared", "hidden", DanPackShelf.MoreId }));
             Assert.That(scene.Flow.Selected, Is.EqualTo(2));
 
+            // The rows made after the code page, which had put the list away, are measured like the first.
+            scene.OpenBoard();
+            yield return null; // the rows before them are gone
+            var formal = (RectTransform)board.root.GetComponentsInChildren<Transform>().First(t => t.name == "Formal");
+            var word = formal.GetComponentInChildren<TMPro.TMP_Text>();
+            Assert.That(formal.sizeDelta.x, Is.GreaterThan(word.GetPreferredValues(word.text).x));
+            board.Close(false);
+            yield return null;
+
             // It starts with the pack's highest rank, not its own, and the screen comes back to it.
             yield return Hit(Key.F);
             Assert.That(scene.Flow.State, Is.EqualTo(DanSelectFlow.Phase.Confirm));

@@ -156,6 +156,9 @@ namespace OurTaiko
         void Fill(IReadOnlyList<DanPack> packs, DanPack current, string language)
         {
             this.packs = packs;
+            // The code page puts the list away, and TMP measures nothing in a row made under it then;
+            // Show, which follows, shows the page's own.
+            scroll.gameObject.SetActive(true);
             foreach (var row in rows) UnityEngine.Object.Destroy(row.Box.gameObject);
             rows.Clear();
             for (int i = 0; i < packs.Count; i++) rows.Add(MakeRow(i, packs[i], packs[i] == current, language));
