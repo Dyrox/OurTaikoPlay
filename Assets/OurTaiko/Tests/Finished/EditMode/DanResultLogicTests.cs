@@ -161,7 +161,7 @@ namespace OurTaiko.Tests
                 Assert.That(store.Get(course.Read()), Is.Null, "Nothing has claimed them yet.");
 
                 store.Claim(new[] { course.Read(), course.Read(), local }, ServerConfig.AddressOf);
-                Assert.That((store.Get(course.Read())?.Score, store.Get(course.Read())?.Attempts), Is.EqualTo((900000, 2)));
+                Assert.That((store.Get(course.Read())?.Score, store.Get(course.Read())?.Attempts), Is.EqualTo(((int?)900000, (int?)2)));
                 Assert.That(store.Get(local)?.Attempts, Is.EqualTo(1));
                 using (var db = new GameDatabase(path).Open())
                     Assert.That(db.QueryScalars<string>("SELECT legacyKey FROM DanRecords WHERE legacyKey IS NOT NULL"), Is.EqualTo(new[] { "of a course that is gone" }), "What no course claims stays.");

@@ -81,11 +81,11 @@ namespace OurTaiko.Tests
                 db.Execute("INSERT INTO AudioLevels (Hash, Meter, Peak, Loudness, Measured) VALUES (?, ?, 0.5, -14.25, 4)", AudioHash, AudioLevel.MeterVersion);
                 Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(0));
             }
-            string before = Contents(path, "CachedCharts", "PendingScoreUploads", "DanAttempts");
+            string before = Contents(path, "CachedCharts", "PendingScoreUploads", "DanAttempts", "sqlite_sequence");
 
             var database = new GameDatabase(path);
             using (var db = database.Open()) Assert.That(GameDatabase.VersionOf(db), Is.EqualTo(GameDatabase.Version));
-            Assert.That(Contents(path, "CachedCharts", "PendingScoreUploads", "AccountSettings", "DanRecords"), Is.EqualTo(before), "The schema and every row stay as they were.");
+            Assert.That(Contents(path, "CachedCharts", "PendingScoreUploads", "AccountSettings", "DanRecords", "sqlite_sequence"), Is.EqualTo(before), "The schema and every row stay as they were.");
             Assert.That(Columns(path, "AccountSettings"), Is.Not.Empty.And.EqualTo(Columns(NewFile(), "AccountSettings")), "The accounts' game settings are a table of their own.");
             using (var db = database.Open()) Assert.That(db.ExecuteScalar<int>("SELECT count(*) FROM AccountSettings"), Is.Zero);
             Assert.That(Columns(path, "CachedCharts"), Is.EqualTo(Columns(NewFile(), "CachedCharts")), "The offline store gains the lyric columns.");
