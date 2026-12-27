@@ -5,73 +5,45 @@ namespace OurTaiko.Tests
 {
     public sealed class DanSelectPagesTests
     {
-        const string Fanmade = "https://fanmade.ourtaiko.org", Database = "https://database.ourtaiko.org";
-
-        static DanCourseEntry Entry(string id, string server, bool official = true, string error = null)
+        static DanCourseEntry Entry(string id, bool isLocal = false)
         {
-            var course = new DanCourse { Id = id, Server = server, Official = official };
+            var course = new DanCourse { Id = id, IsLocal = isLocal };
             course.Titles[""] = id;
-            return new DanCourseEntry { Course = course, Path = id, Error = error };
+            return new DanCourseEntry { Course = course, Path = id };
+        }
+
+        static List<DanSelectPage> Build(DanCourseEntry[] local, params DanPack[] packs) => DanSelectPages.Build(local, packs, "ja", DanText.LocalPageTitle, DanText.GaidenTitle);
+
+        static DanPack Pack(string title, params DanCourseEntry[] courses)
+        {
+            var pack = new DanPack { Id = title };
+            pack.Titles["ja"] = title;
+            pack.Courses.AddRange(courses);
+            return pack;
         }
 
         [Test]
-        public void ThreePagesLocalThenEachServersOfficialCoursesAndTheGaidenEntry()
+        public void TheLocalPageThenOneAPackEndingWithTheGaidenEntry()
         {
-            var pages = DanSelectPages.Build(
-                new[] { Entry("local-a", null, false), Entry("local-b", null, false, "broken") },
-                new[] { Entry("f-official", Fanmade + "/"), Entry("f-community", Fanmade, false), Entry("d-official", Database), Entry("f-broken", Fanmade, true, "bad"), Entry("x-official", "https://other.example") },
-                new[] { Entry("stand-in", "https://other.example", false) }, Fanmade, Database, DanText.LocalPageTitle, DanText.GaidenTitle);
-            Assert.That(pages.Count, Is.EqualTo(3));
+            var pages = Build(new[] { Entry("local-a", true) }, Pack("2026", Entry("2dan"), Entry("1dan")), Pack("2025"));
+            CollectionAssert.AreEqual(new[] { "2026", "2025" }, pages.GetRange(1, 2).ConvertAll(p => p.Title));
             Assert.That(pages[0].IsLocal, Is.True);
-            CollectionAssert.AreEqual(new[] { "local-a", "local-b" }, Ids(pages[0]));
-            // Community courses, broken ones and the stand-in are not listed; the 外伝 entry closes the page.
-            CollectionAssert.AreEqual(new[] { "f-official", "x-official", "stand-in", "gaiden" }, Ids(pages[1]));
-            CollectionAssert.AreEqual(new[] { "d-official", "gaiden" }, Ids(pages[2]));
-            var gaiden = pages[2].Courses[1];
-            Assert.That(gaiden.IsGaiden, Is.True);
-            Assert.That(gaiden.IsPlayable, Is.True, "the 外伝 chip is not greyed");
-            Assert.That(gaiden.Course.Server, Is.EqualTo(Database));
-            Assert.That(pages[2].GaidenIndex, Is.EqualTo(1));
-        }
-
-        [Test]
-        public void AServersCoursesAreListedByTheirRankThenUnrankedInServerOrder()
-        {
-            DanCourseEntry Ranked(string id, int dan)
-            {
-                var entry = Entry(id, Database);
-                entry.Course.Rewards = new Newtonsoft.Json.Linq.JObject { ["dan"] = dan };
-                return entry;
-            }
-            // As the server sends them: newest first.
-            var pages = DanSelectPages.Build(new DanCourseEntry[0],
-                new[] { Ranked("2dan", 12), Entry("other-a", Database), Ranked("1dan", 11), Ranked("tatsujin", 24), Entry("other-b", Database), Ranked("10dan", 20) },
-                new DanCourseEntry[0], Fanmade, Database, DanText.LocalPageTitle, DanText.GaidenTitle);
-            CollectionAssert.AreEqual(new[] { "1dan", "2dan", "10dan", "tatsujin", "other-a", "other-b", "gaiden" }, Ids(pages[2]));
+            CollectionAssert.AreEqual(new[] { "local-a" }, Ids(pages[0]));
+            CollectionAssert.AreEqual(new[] { "2dan", "1dan", "gaiden" }, Ids(pages[1]), "In the pack's own order.");
+            Assert.That(pages[1].Courses[2].IsPlayable, Is.True, "the 外伝 chip is not greyed");
+            CollectionAssert.AreEqual(new[] { "gaiden" }, Ids(pages[2]));
         }
 
         [Test]
         public void ACodesCourseJoinsBeforeTheGaidenEntryOrReplacesItsListedSelf()
         {
-            var pages = DanSelectPages.Build(new DanCourseEntry[0], new[] { Entry("10", Fanmade) }, new DanCourseEntry[0], Fanmade, Database, DanText.LocalPageTitle, DanText.GaidenTitle);
-            var page = pages[1];
-            Assert.That(DanSelectPages.Insert(page, Entry("77", Fanmade, false)), Is.EqualTo(1));
+            var page = Build(new DanCourseEntry[0], Pack("2026", Entry("10")))[1];
+            Assert.That(DanSelectPages.Insert(page, Entry("77")), Is.EqualTo(1));
             CollectionAssert.AreEqual(new[] { "10", "77", "gaiden" }, Ids(page));
-            var fresh = Entry("10", Fanmade);
+            var fresh = Entry("10");
             Assert.That(DanSelectPages.Insert(page, fresh), Is.EqualTo(0));
             Assert.That(page.Courses[0], Is.SameAs(fresh));
             Assert.That(page.Courses.Count, Is.EqualTo(3));
-        }
-
-        [Test]
-        public void AServersCourseReadsItsOfficialFlagAndCode()
-        {
-            var course = DanCourse.Parse("{\"format\":1,\"id\":\"5\",\"title\":{\"ja\":\"初段\"},\"official\":true,\"code\":\"ab12cd\",\"songs\":[{\"chart\":{\"id\":\"1\",\"course\":\"Oni\"}}],\"exams\":[]}", Fanmade);
-            Assert.That(course.Official, Is.True);
-            Assert.That(course.Code, Is.EqualTo("AB12CD"));
-            var local = DanCourse.Parse("{\"format\":1,\"id\":\"x\",\"title\":\"十段\",\"songs\":[{\"chart\":{\"course\":\"Oni\"},\"title\":\"a\"}],\"exams\":[]}");
-            Assert.That(local.Official, Is.False);
-            Assert.That(local.Code, Is.EqualTo(""));
         }
 
         static List<string> Ids(DanSelectPage page) => page.Courses.ConvertAll(c => c.Course.Id);

@@ -98,9 +98,11 @@ namespace OurTaiko
         public const string GhostSelectScene = "CourseSelect.Ghost";
         /// <summary>The course chosen on CourseSelect.Dan, for Play.Dan and the dan result; the ribbon returns to it.</summary>
         public DanCourseEntry SelectedDan { get; set; }
+        /// <summary>The pack it was picked from (DanPack.Id), which the select opens on again; null before any was.</summary>
+        public string SelectedDanPack { get; set; }
         /// <summary>
-        /// The highest rank among the listed courses (DanCourse.DanIndex): passing that one first
-        /// shows the result's 祝 popup.
+        /// The highest rank among that pack's courses (DanCourse.DanIndex), -1 for none; the select sets
+        /// it as it starts a course. Passing that one first shows the result's 祝 popup.
         /// </summary>
         public int DanIndexMax { get; set; } = -1;
         /// <summary>The course being played: SongLoadingScene fills its charts, Play.Dan plays it.</summary>

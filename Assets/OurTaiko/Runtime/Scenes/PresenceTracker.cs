@@ -168,7 +168,8 @@ namespace OurTaiko
             var play = new PresencePlay { MultiPick = switcher.MultiPick, RemotePick = switcher.RemotePick, InHall = switcher.CabinetTurn != null };
             var online = OnlineManager.Instance;
             var dan = switcher.SelectedDan?.Course;
-            if (dan != null && !dan.IsLocal && online != null) { play.DanSource = online.SourceOf(dan.Server); play.DanId = dan.Id; }
+            // The site takes a course's id with a source of the site; a course has none of its own, so its first song's.
+            if (dan != null && !dan.IsLocal) { play.DanSource = dan.Songs[0].Source; play.DanId = dan.Id; }
             var request = switcher.Request;
             if (request?.Song == null) return play;
             play.Battle = request.Battle != null;

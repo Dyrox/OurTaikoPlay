@@ -610,7 +610,7 @@ namespace OurTaiko.Tests
 
             var failures = Run(() => client.LoadSiteAsync(site));
             Assert.That(failures, Is.All.Null);
-            Assert.That(fixture.Requests, Is.EquivalentTo(new[] { "GET /api/v2/game/sources" }), "Both song lists and 段位 lists in one request.");
+            Assert.That(fixture.Requests, Is.EquivalentTo(new[] { "GET /api/v2/game/sources", "GET /api/v2/game/dans" }), "Both song lists in one request, and the site's 段位 packs.");
             foreach (var e in site)
             {
                 Assert.That(e.IsConnected, Is.True);

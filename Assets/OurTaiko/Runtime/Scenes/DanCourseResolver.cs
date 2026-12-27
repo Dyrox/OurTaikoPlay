@@ -6,7 +6,7 @@ namespace OurTaiko
 {
     /// <summary>
     /// Finds a course's songs: local courses among the local songs (file SHA-256, else title and
-    /// subtitle), a server's courses among that server's songs by id. Each song is played as the 1P
+    /// subtitle), the site's courses among the songs of each song's own source by id. Each song is played as the 1P
     /// seat reads it. Why a course cannot be played is written in the player's language (L10n) for
     /// the 段位 select to show.
     /// </summary>
@@ -17,10 +17,11 @@ namespace OurTaiko
         readonly Dictionary<SongDefinition, SongInfo> infos = new Dictionary<SongDefinition, SongInfo>();
         Dictionary<string, SongDefinition> byHash;
 
-        /// <summary>A resolver over the local songs and a lookup into the servers' songs.</summary>
+        /// <summary>A resolver over the local songs and a lookup into the site's songs.</summary>
         /// <param name="localSongs">The local songs; null counts as none.</param>
         /// <param name="serverSong">
-        /// serverSong(server base URL, song id) finds a server's song, null when there is none.
+        /// serverSong(source, song id) finds the song of a source of the site (OnlineManager.SourceSong),
+        /// null when there is none.
         /// </param>
         public DanCourseResolver(IReadOnlyList<SongDefinition> localSongs, Func<string, string, SongDefinition> serverSong)
         {
@@ -38,7 +39,7 @@ namespace OurTaiko
             foreach (var reference in course.Songs)
             {
                 string label = reference.Title.Length > 0 ? reference.Title : reference.Sha256.Length > 0 ? reference.Sha256 : reference.Id;
-                var song = course.IsLocal ? FindLocal(reference) : serverSong?.Invoke(course.Server, reference.Id);
+                var song = course.IsLocal ? FindLocal(reference) : serverSong?.Invoke(reference.Source, reference.Id);
                 string tjaCourse = null, side = "single", chartHash = ""; int level = 0;
                 string error = song == null ? L10n.Format("Dan", "resolve.songNotFound", label) : Block(song, reference, label, out tjaCourse, out side, out level, out chartHash);
                 if (error != null) { entry.Error = error; entry.Songs.Clear(); return entry; }
@@ -59,7 +60,7 @@ namespace OurTaiko
             var online = song.onlineChart;
             if (online != null)
             {
-                // The server says whether the block the course named is still the one it was set up on.
+                // The site says whether the block the course named can be played for it.
                 if (!reference.Available) return L10n.Format("Dan", "resolve.songChanged", label);
                 var block = reference.Side.Length > 0
                     ? online.Blocks.Find(b => b.Course == SongInfo.CourseName(reference.Difficulty) && b.Side == reference.Side)

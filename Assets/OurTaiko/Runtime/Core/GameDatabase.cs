@@ -11,7 +11,8 @@ namespace OurTaiko
     /// audio levels and the accounts' game settings as last read. This owns the file's path, how a connection is opened and the schema with every
     /// table's row model (ScoreStore.Record, DanRecordStore.Attempt and, in OnlineTables.cs, Online's);
     /// each store keeps its queries in its own layer. Table and column names are the format of
-    /// shipped versions and never change.
+    /// shipped versions: one that must go is replaced by a step that moves its rows to a table of
+    /// another name and drops it (DanAttempts, 8 → 9).
     ///
     /// Connections stay short-lived, one per operation (S: the uploads and the offline scan use the
     /// stores from worker threads); SQLite's file lock and the busy timeout order the writers.
@@ -19,12 +20,14 @@ namespace OurTaiko
     /// The schema's version is PRAGMA user_version. Opening runs the steps from the file's version up
     /// to Version in one transaction, so another connection sees the file before or after them, never
     /// in between. A file from a newer game (a higher version) is left as it is: sqlite-net ignores
-    /// columns it does not know.
+    /// columns it does not know. It does need its tables: a game from before version 9 finds no
+    /// DanAttempts in a file this one has opened, and can neither show nor keep 段位 records in it. The
+    /// song scores and the queued uploads it reads as before.
     /// </summary>
     public sealed class GameDatabase
     {
         public const string FileName = "scores.sqlite3";
-        public const int Version = 8;
+        public const int Version = 9;
         public static string DefaultPath => Path.Combine(GamePaths.Root, FileName);
 
         public string FilePath { get; }
@@ -43,13 +46,14 @@ namespace OurTaiko
         /// Steps[v] takes a file from version v to v + 1. A shipped step never changes; a schema change
         /// appends one for every table it touches, Online's included, since their rows are declared here.
         /// </summary>
-        static readonly Action<SQLiteConnection>[] Steps = { CreateTables, CreateTables, AddLyrics, AddAccountSettings, AddBackgroundImage, AddScoreMatch, AddRemoteMatch, AddMeasuredOffset };
+        static readonly Action<SQLiteConnection>[] Steps = { CreateTables, CreateTables, AddLyrics, AddAccountSettings, AddBackgroundImage, AddScoreMatch, AddRemoteMatch, AddMeasuredOffset, MoveDanAttempts };
 
         /// <summary>
         /// 0 → 1: what each store's constructor did before the file had a version. CreateTable makes a
         /// missing table and adds the columns an older game did not have (their rows read 0 or null),
-        /// so every file an earlier version wrote comes out the same. It works from today's models: a
-        /// later step that renames or drops a column must first pin that table's version-1 SQL here.
+        /// so every file an earlier version wrote comes out the same. It works from today's models, but
+        /// for a table a later step drops, whose last model is kept here (DanAttempt); a later step that
+        /// renames or drops a column must first pin that table's in the same way.
         ///
         /// 1 → 2: the same again, for the files that were at 1 without it. The game of early October 2026
         /// (cdf32a83 to 7c03b27c) wrote user_version 1 itself, when it had read the scores.json before
@@ -61,7 +65,7 @@ namespace OurTaiko
         static void CreateTables(SQLiteConnection db)
         {
             db.CreateTable<ScoreStore.Record>();
-            db.CreateTable<DanRecordStore.Attempt>();
+            db.CreateTable<DanAttempt>();
             db.CreateTable<PendingScoreUpload>();
             db.CreateTable<PendingDanAttempt>();
             db.CreateTable<CachedChart>();
@@ -108,6 +112,36 @@ namespace OurTaiko
         /// there and keep their own OFFSET offline until they are prepared online again.
         /// </summary>
         static void AddMeasuredOffset(SQLiteConnection db) => db.CreateTable<CachedChart>();
+
+        /// <summary>
+        /// 8 → 9: the 段位 attempts move from DanAttempts to DanRecords, which says what each was an
+        /// attempt at instead of a hash of it (DanRecordStore). The hash cannot be read back, so every
+        /// row takes it along (legacyKey) until its course is read again.
+        /// </summary>
+        static void MoveDanAttempts(SQLiteConnection db)
+        {
+            db.CreateTable<DanRecordStore.Attempt>();
+            db.Execute("INSERT INTO DanRecords (id, isLocal, legacyKey, title, verdict, score, maxCombo, gaugePoints, arrival, playedAt, songStats, gaugePercent) "
+                + "SELECT id, 0, courseKey, title, verdict, score, maxCombo, gaugePoints, arrival, playedAt, songStats, coalesce(gaugePercent, 0) FROM DanAttempts ORDER BY id");
+            db.DropTable<DanAttempt>();
+        }
+
+        /// <summary>DanAttempts as versions 1 to 8 had it, for the steps that make it and take it away.</summary>
+        [UnityEngine.Scripting.Preserve, Table("DanAttempts")]
+        sealed class DanAttempt
+        {
+            [PrimaryKey, AutoIncrement] public int id { get; set; }
+            [Indexed] public string courseKey { get; set; }
+            public string title { get; set; }
+            public int verdict { get; set; }
+            public int score { get; set; }
+            public int maxCombo { get; set; }
+            public double gaugePoints { get; set; }
+            public int arrival { get; set; }
+            public long playedAt { get; set; }
+            public string songStats { get; set; }
+            public int gaugePercent { get; set; }
+        }
 
         public static int VersionOf(SQLiteConnection db) => db.ExecuteScalar<int>("PRAGMA user_version");
 

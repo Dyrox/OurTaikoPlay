@@ -40,7 +40,7 @@ namespace OurTaiko.Online
         public bool MatchRemote { get; set; }
     }
 
-    /// <summary>A 段位 attempt waiting for its server (PendingDanQueue).</summary>
+    /// <summary>A 段位 attempt waiting to be sent (PendingDanQueue).</summary>
     [UnityEngine.Scripting.Preserve, Table("PendingDanAttempts")]
     public sealed class PendingDanAttempt
     {

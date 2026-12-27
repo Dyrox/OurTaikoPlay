@@ -108,14 +108,20 @@ namespace OurTaiko.Tests
         /// </summary>
         public bool AccountCenter = true;
         public const string Service = "fixture";
-        /// <summary>GET /game/dans; null: a server without 段位 courses (no danVersion in the catalog).</summary>
-        public JArray Dans;
         /// <summary>
-        /// POST /game/dan-results (and the deprecated /game/dan-attempts): the address each attempt
-        /// came to. The two below are what was sent (body and user), and OurTaikoProfile's reply the
+        /// The packs of GET /api/v2/game/dans (a site's: with SiteSources); null answers 404. A course of
+        /// theirs is found by its code too, and so are those of UnlistedDans, which are in no pack.
+        /// </summary>
+        public JArray DanPacks = new JArray();
+        public JArray UnlistedDans = new JArray();
+        /// <summary>
+        /// POST /game/dan-results (and the deprecated /game/dan-attempts), the site's or a source's: the
+        /// address each attempt came to, as it was asked. The two below are what was sent (body and user), and OurTaikoProfile's reply the
         /// server passes back (null: Profile unreachable).
         /// </summary>
         public readonly ConcurrentQueue<string> DanAttemptPaths = new ConcurrentQueue<string>();
+        /// <summary>The Idempotency-Key of each, as DanAttempts.</summary>
+        public readonly ConcurrentQueue<string> DanAttemptKeys = new ConcurrentQueue<string>();
         public readonly ConcurrentQueue<(string User, JObject Body)> DanAttempts = new ConcurrentQueue<(string, JObject)>();
         public JObject DanProfileReply = JObject.Parse("{\"granted\":{\"dan\":null,\"titles\":[]},\"nameplate\":{}}");
         /// <summary>
@@ -310,6 +316,8 @@ namespace OurTaiko.Tests
             }
         }
 
+        const string DansPath = "/api/v2/game/dans";
+
         void Handle(HttpListenerContext context)
         {
             var request = context.Request;
@@ -443,19 +451,23 @@ namespace OurTaiko.Tests
                     return;
                 }
                 if (request.HttpMethod == "POST" && path == "/api/v2/game/scores") { Score(context, user, request.Headers["Idempotency-Key"], body); return; }
-                if (request.HttpMethod == "GET" && path == "/api/v2/game/dans")
+                if (request.HttpMethod == "GET" && request.Url.AbsolutePath.StartsWith(DansPath, StringComparison.Ordinal) && SiteSources != null)
                 {
-                    if (Dans == null) Reply(context, 404, new JObject());
-                    else Reply(context, 200, new JObject { ["dans"] = Dans, ["danVersion"] = 1 });
+                    if (DanPacks == null) { Reply(context, 404, new JObject()); return; }
+                    if (path == DansPath) { Reply(context, 200, new JObject { ["danVersion"] = 2, ["packs"] = DanPacks }); return; }
+                    var course = DanPacks.SelectMany(p => p["dans"]).Concat(UnlistedDans).FirstOrDefault(d => DansPath + "/" + (string)d["code"] == path);
+                    if (course == null) Reply(context, 404, new JObject { ["code"] = "DAN_NOT_FOUND" });
+                    else Reply(context, 200, course);
                     return;
                 }
                 if (request.HttpMethod == "POST" && (path == "/api/v2/game/dan-attempts" || path == "/api/v2/game/dan-results"))
                 {
-                    DanAttemptPaths.Enqueue(path);
+                    DanAttemptPaths.Enqueue(request.Url.AbsolutePath);
                     if (user == null) { Reply(context, 401, new JObject()); return; }
                     if (string.IsNullOrEmpty(request.Headers["Idempotency-Key"])) { Reply(context, 400, new JObject()); return; }
                     var attempt = JObject.Parse(body);
                     DanAttempts.Enqueue((user, attempt));
+                    DanAttemptKeys.Enqueue(request.Headers["Idempotency-Key"]);
                     // The scores sent with the attempt, saved: null for one that names no block here.
                     JArray saved = null;
                     if (attempt["scores"] is JArray sent)
@@ -554,7 +566,6 @@ namespace OurTaiko.Tests
             };
             reply.Merge(Protocol);
             if (AccountCenter) reply["sso"] = new JObject { ["issuer"] = BaseUrl, ["service"] = Service };
-            if (Dans != null) reply["danVersion"] = 1;
             ChangeBootstrap?.Invoke(reply);
             return reply;
         }
@@ -566,14 +577,13 @@ namespace OurTaiko.Tests
         void Sources(HttpListenerContext context, string user)
         {
             string named = context.Request.QueryString["parts"];
-            var parts = named != null ? named.Split(',') : user != null ? new[] { "catalog", "dans", "scores", "playlists" } : new[] { "catalog", "dans" };
+            var parts = named != null ? named.Split(',') : user != null ? new[] { "catalog", "scores", "playlists" } : new[] { "catalog" };
             if ((parts.Contains("scores") || parts.Contains("playlists")) && user == null) { Reply(context, 401, new JObject()); return; }
             var sources = new JArray();
             foreach (string id in SiteSources)
             {
                 var source = new JObject { ["id"] = id, ["name"] = id };
                 if (parts.Contains("catalog")) source["catalog"] = Catalog();
-                if (parts.Contains("dans") && Dans != null) source["dans"] = new JObject { ["dans"] = Dans, ["danVersion"] = 1 };
                 if (parts.Contains("scores")) lock (AccountScores) source["scores"] = new JObject { ["scores"] = new JArray(AccountScores.Where(s => (string)s["user"] == user)) };
                 if (parts.Contains("playlists")) source["playlists"] = new JObject { ["playlists"] = AccountPlaylists.DeepClone(), ["playlistVersion"] = 1 };
                 sources.Add(source);

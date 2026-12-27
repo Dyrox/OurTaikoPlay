@@ -42,8 +42,7 @@ namespace OurTaiko.Online
         /// </summary>
         readonly Dictionary<string, JToken> personalPlaylists = new Dictionary<string, JToken>();
         readonly Dictionary<string, List<OnlinePlaylist>> personalLists = new Dictionary<string, List<OnlinePlaylist>>();
-        /// <summary>Each server's 段位 courses (GET /game/dans), as it sent them.</summary>
-        readonly Dictionary<string, JArray> danLists = new Dictionary<string, JArray>();
+        JArray danPacks;
         /// <summary>What each uploaded 段位 attempt (by its queue key) got back: OurTaikoProfile's reply, or why it has none.</summary>
         readonly Dictionary<string, DanAward> danAwards = new Dictionary<string, DanAward>();
         string status = "";
@@ -82,15 +81,11 @@ namespace OurTaiko.Online
             public string Error = "";
         }
 
-        /// <summary>Every connected server's 段位 courses: its base URL and the courses as GET /game/dans lists them.</summary>
-        public IReadOnlyList<(string Server, JArray Dans)> Dans
-        {
-            get
-            {
-                lock (sync)
-                    return endpoints.Where(e => danLists.ContainsKey(e.Id)).Select(e => (e.Config.baseUrl, danLists[e.Id])).ToArray();
-            }
-        }
+        /// <summary>
+        /// The site's 段位 packs, as GET /api/v2/game/dans last listed them (LoadSiteAsync); null until
+        /// it has. DanCourseLoader.LoadPacks reads them.
+        /// </summary>
+        public JArray DanPacks { get { lock (sync) return danPacks; } }
 
         public IReadOnlyList<OnlineEndpoint> Endpoints { get { lock (sync) return endpoints.ToArray(); } }
 
@@ -159,7 +154,7 @@ namespace OurTaiko.Online
             uploads = null;
             lock (sync)
             {
-                endpoints.Clear(); charts.Clear(); categoryLists.Clear(); playlistLists.Clear(); danLists.Clear();
+                endpoints.Clear(); charts.Clear(); categoryLists.Clear(); playlistLists.Clear(); danPacks = null;
                 personalPlaylists.Clear(); personalLists.Clear();
                 retryAt = DateTime.MinValue;
             }
@@ -190,10 +185,12 @@ namespace OurTaiko.Online
             {
                 foreach (var e in endpoints.FindAll(match))
                 {
-                    charts.Remove(e.Id); categoryLists.Remove(e.Id); playlistLists.Remove(e.Id); danLists.Remove(e.Id);
+                    charts.Remove(e.Id); categoryLists.Remove(e.Id); playlistLists.Remove(e.Id);
                     personalPlaylists.Remove(e.Id); personalLists.Remove(e.Id);
                 }
                 endpoints.RemoveAll(match);
+                // The packs are the site's: they go with its last source.
+                if (!endpoints.Exists(e => e.Config.site.Length > 0)) danPacks = null;
             }
             Interlocked.Increment(ref revision);
         }
@@ -246,9 +243,10 @@ namespace OurTaiko.Online
         }
 
         /// <summary>
-        /// Loads the song lists and 段位 courses of every endpoint of a site in one request;
+        /// Loads the song lists of every endpoint of a site in one request, then the site's 段位 packs;
         /// accounts and scores are untouched. The request failing fails them all and keeps what
         /// each had; otherwise each endpoint's own failure is reported in the result (null: loaded).
+        /// Packs that cannot be read keep the ones loaded before, and fail nothing.
         /// </summary>
         public async Task<Exception[]> LoadSiteAsync(IReadOnlyList<OnlineEndpoint> site, CancellationToken cancel = default)
         {
@@ -263,7 +261,7 @@ namespace OurTaiko.Online
                 try
                 {
                     foreach (var e in site) SetStatus(e.Config.DisplayName + ": loading catalog");
-                    answer = await CatalogAnswer.ParseAsync(await site[0].SiteRequestBytesAsync("/api/v2/game/sources?parts=catalog,dans", cancel), cancel);
+                    answer = await CatalogAnswer.ParseAsync(await site[0].SiteRequestBytesAsync("/api/v2/game/sources?parts=catalog", cancel), cancel);
                 }
                 catch (Exception error)
                 {
@@ -277,14 +275,7 @@ namespace OurTaiko.Online
                     {
                         var source = SourceOf(answer.Root, e);
                         var catalog = source["catalog"] as JObject ?? throw new OnlineException("API_SOURCES_INVALID");
-                        bool dans = ApplyCatalog(e, catalog, answer.ChartsOf(catalog), cancel);
-                        // As when loaded alone: courses that cannot be read keep the ones loaded before.
-                        try
-                        {
-                            if (dans) ApplyDans(e, source["dans"]);
-                            else lock (sync) danLists.Remove(e.Id);
-                        }
-                        catch (OnlineException error) { SetStatus(e.Config.DisplayName + ": 段位 courses unavailable (" + error.Message + ")"); }
+                        ApplyCatalog(e, catalog, answer.ChartsOf(catalog), cancel);
                     }
                     catch (Exception error) when (!(error is OperationCanceledException))
                     {
@@ -292,6 +283,7 @@ namespace OurTaiko.Online
                         failures[i] = error;
                     }
                 }
+                await LoadDanPacksAsync(site[0], cancel);
             }
             finally { foreach (var e in held) e.Transport.Release(); }
             Update();
@@ -390,7 +382,7 @@ namespace OurTaiko.Online
                 if (seat == 0)
                 {
                     if (playlists == null) personalPlaylists.Remove(e.Id);
-                    else personalPlaylists[e.Id] = playlists.DeepClone(); // not the answer it came in (ApplyDans)
+                    else personalPlaylists[e.Id] = playlists.DeepClone(); // a node of the answer it came in would hold all of it in memory
                     ReadPersonalPlaylists(e);
                 }
             }
@@ -452,8 +444,7 @@ namespace OurTaiko.Online
             {
                 SetStatus(e.Config.DisplayName + ": loading catalog");
                 var answer = await CatalogAnswer.ParseAsync(await e.RequestBytesAsync("/api/v2/game/catalog", cancel: cancel), cancel);
-                if (ApplyCatalog(e, answer.Root, answer.ChartsOf(answer.Root), cancel)) await LoadDansAsync(e, cancel);
-                else lock (sync) danLists.Remove(e.Id);
+                ApplyCatalog(e, answer.Root, answer.ChartsOf(answer.Root), cancel);
             }
             catch (Exception error)
             {
@@ -467,8 +458,7 @@ namespace OurTaiko.Online
         /// </summary>
         /// <param name="snapshot">The catalog without its charts.</param>
         /// <param name="chartList">Its charts as they were read (CatalogAnswer); null when it has none.</param>
-        /// <returns>True when the server has 段位 courses to load as well.</returns>
-        bool ApplyCatalog(OnlineEndpoint e, JObject snapshot, CatalogAnswer.Charts chartList, CancellationToken cancel)
+        void ApplyCatalog(OnlineEndpoint e, JObject snapshot, CatalogAnswer.Charts chartList, CancellationToken cancel)
         {
             {
                 if (!SupportsProtocol(snapshot)) throw new OnlineException("SERVER_PROTOCOL_UNSUPPORTED");
@@ -541,72 +531,88 @@ namespace OurTaiko.Online
                 }
                 Interlocked.Increment(ref revision);
                 SetStatus(e.Config.DisplayName + ": " + list.Count + " songs ready" + (e.IsAuthenticated ? "" : " (guest; scores disabled)"));
-                return snapshot["danVersion"]?.Type == JTokenType.Integer && (long)snapshot["danVersion"] == 1;
             }
-        }
-
-        /// <summary>The server's 段位 courses; a failure keeps the ones loaded before and the catalog.</summary>
-        async Task LoadDansAsync(OnlineEndpoint e, CancellationToken cancel)
-        {
-            try
-            {
-                ApplyDans(e, Json.Parse(await e.RequestAsync("/api/v2/game/dans", cancel: cancel)));
-            }
-            catch (Exception error) when (!(error is OperationCanceledException) && !cancel.IsCancellationRequested)
-            {
-                SetStatus(e.Config.DisplayName + ": 段位 courses unavailable (" + error.Message + ")");
-            }
-        }
-
-        /// <summary>Takes the answer of GET /game/dans as the endpoint's 段位 courses.</summary>
-        void ApplyDans(OnlineEndpoint e, JToken reply)
-        {
-            if (!(reply?["dans"] is JArray dans)) throw new OnlineException("API_DANS_INVALID");
-            // A copy of its own: a node of the answer holds the whole answer through its parent, and
-            // with the catalog (/game/sources) that is every song the server lists.
-            var own = (JArray)dans.DeepClone();
-            lock (sync) danLists[e.Id] = own;
-            Interlocked.Increment(ref revision);
-        }
-
-        /// <summary>The endpoint the seat (1P, or a lone 2P's 2P) is signed in to at `server`, or null.</summary>
-        OnlineEndpoint DanEndpoint(string server, int seat = 0)
-        {
-            OnlineEndpoint e;
-            lock (sync) e = endpoints.Find(x => string.Equals(x.Config.baseUrl, server.TrimEnd('/'), StringComparison.OrdinalIgnoreCase) && x.IsConnected);
-            return e != null && HasAccount(e, seat) ? e : null;
         }
 
         /// <summary>
-        /// A song's score for its 段位 attempt on `server` (SubmitDanAttempt's scores): the score as it
-        /// is uploaded alone, with the hashes of the block and audio that were played, which the
-        /// server checks as the game does for a score of its own. null when 1P is not signed in there
-        /// or the chart is another server's: the score then goes up alone.
+        /// The site's 段位 packs (GET /api/v2/game/dans), with the caller holding the endpoint's transport;
+        /// a failure keeps the ones loaded before.
         /// </summary>
-        public JObject DanAttemptScore(string server, OnlineChart chart, int difficulty, OnlineScore score, PlayRecord replay, string side, int seat = 0)
+        async Task LoadDanPacksAsync(OnlineEndpoint e, CancellationToken cancel)
         {
-            var e = DanEndpoint(server, seat);
-            if (e == null || Endpoint(chart.Server) != e) return null;
+            try
+            {
+                var reply = Json.Parse(await e.SiteRequestAsync(DansRoute, cancel));
+                if (Json.Number(reply, "danVersion") != 2 || !(reply["packs"] is JArray packs)) throw new OnlineException("API_DANS_INVALID");
+                lock (sync) danPacks = packs;
+                Interlocked.Increment(ref revision);
+            }
+            catch (Exception error)
+            {
+                Log.Warn("Online", "段位 packs unavailable: " + error.Message);
+                SetStatus(e.Config.DisplayName + ": 段位 packs unavailable (" + error.Message + ")");
+            }
+        }
+
+        /// <summary>The site's own 段位 routes: its packs (a course's code follows it), and where attempts go.</summary>
+        const string DansRoute = "/api/v2/game/dans", DanResultsRoute = "/api/v2/game/dan-results";
+
+        /// <summary>
+        /// One 段位 course of the site by its code (GET /api/v2/game/dans/{code}), listed in a pack or
+        /// not; DanCourseLoader.LoadCode reads it. HttpStatusException 404: no course has the code.
+        /// SERVER_NOT_CONNECTED while no source of the site is connected.
+        /// </summary>
+        public async Task<JObject> DanByCodeAsync(string code, CancellationToken cancel = default)
+        {
+            OnlineEndpoint e;
+            lock (sync) e = endpoints.Find(x => x.IsConnected && x.Config.site.Length > 0);
+            if (e == null) throw new OnlineException("SERVER_NOT_CONNECTED");
+            return Json.Parse(await e.SiteRequestAsync(DansRoute + "/" + Uri.EscapeDataString(code), cancel));
+        }
+
+        /// <summary>A connected source of the site the seat is signed in to, whose session is the whole site's; null for a guest.</summary>
+        OnlineEndpoint SiteEndpoint(int seat)
+        {
+            lock (sync) return endpoints.Find(e => e.Config.site.Length > 0 && e.IsConnected && HasAccount(e, seat));
+        }
+
+        /// <summary>The endpoint that is a source of the site `e` is one of.</summary>
+        OnlineEndpoint SourceBeside(OnlineEndpoint e, string source)
+        {
+            lock (sync) return endpoints.Find(x => x.Config.site == e.Config.site && x.Config.SourceId == source);
+        }
+
+        /// <summary>
+        /// A song's score for its 段位 attempt (SubmitDanAttempt's scores): the score as it is uploaded
+        /// alone, with the source the chart is of and the hashes of the block and audio that were
+        /// played, which the site checks as the game does for a score of its own. null when the seat is
+        /// not signed in to the site or the chart is of no source of it: the score then goes up alone.
+        /// </summary>
+        public JObject DanAttemptScore(OnlineChart chart, int difficulty, OnlineScore score, PlayRecord replay, string side, int seat = 0)
+        {
+            var site = SiteEndpoint(seat);
+            var e = Endpoint(chart.Server);
+            if (site == null || e == null || e.Config.site != site.Config.site) return null;
             var block = SideBlock(chart, difficulty, side);
             if (block == null) return null;
             var body = ScoreBody(block, score, replay);
+            body["source"] = e.Config.SourceId;
             body["chartHash"] = block.ChartHash; body["audioHash"] = chart.AudioHash;
             return body;
         }
 
         /// <summary>
-        /// Queues a 段位 attempt of a server's course for 1P's account, then sends it in the
-        /// background like scores; the server asks OurTaikoProfile for its rewards.
+        /// Queues an attempt at a 段位 course of the site for the seat's account, then sends it in the
+        /// background like scores (POST /api/v2/game/dan-results); the site gives what it earns.
         /// </summary>
         /// <param name="scores">
-        /// The played songs' scores in song order
-        /// (DanAttemptScore; null for a song without one). They go with the attempt to
-        /// /game/dan-results, where the server saves them first and the attempt with their ids.
+        /// The played songs' scores in song order (DanAttemptScore; null for a song without one). They
+        /// go with the attempt: the site saves each in its own source, and the attempt with their ids.
         /// </param>
-        /// <returns>The queue key, or null when 1P is not signed in there.</returns>
-        public string SubmitDanAttempt(string server, string courseId, int verdict, int songsPlayed, IReadOnlyList<JObject> scores = null, int seat = 0)
+        /// <returns>The queue key, or null when the seat is not signed in to the site.</returns>
+        public string SubmitDanAttempt(string courseId, int verdict, int songsPlayed, IReadOnlyList<JObject> scores = null, int seat = 0)
         {
-            var e = DanEndpoint(server, seat);
+            var e = SiteEndpoint(seat);
             if (e == null) return null;
             // One entry a song played: a song whose score is not given has none.
             var sent = new JArray();
@@ -616,7 +622,7 @@ namespace OurTaiko.Online
             string key = RandomKey();
             try
             {
-                DanQueue.Enqueue(e.AccountIdOf(seat), key, body.ToString(Newtonsoft.Json.Formatting.None));
+                DanQueue.Enqueue(e.SiteAccountIdOf(seat), key, body.ToString(Newtonsoft.Json.Formatting.None));
                 RetryNow();
                 return key;
             }
@@ -774,7 +780,7 @@ namespace OurTaiko.Online
         public Task WaitForUploadsAsync() => uploads ?? Task.CompletedTask;
 
         /// <summary>
-        /// One upload pass: the queued scores, then each server's queued 段位 attempts; round again
+        /// One upload pass: the queued scores, then the queued 段位 attempts; round again
         /// while work was queued meanwhile (rerun).
         /// </summary>
         async Task DrainAsync()
@@ -783,7 +789,7 @@ namespace OurTaiko.Online
             {
                 rerun = false;
                 await DrainScoresAsync();
-                foreach (var e in Endpoints) await DrainDansAsync(e);
+                await DrainDansAsync();
             } while (rerun);
         }
 
@@ -831,19 +837,8 @@ namespace OurTaiko.Online
                             score = OnlineScore.From(Json.Parse(await e.AuthorizedAsync("/api/v2/game/scores", named ? WithMatch(queued) : queued.Body, queued.Key, seat: seat)));
                         }
                         finally { e.Transport.Release(); }
-                        lock (sync)
-                        {
-                            if (!account.Scores.Any(s => s.Id == score.Id)) account.Scores.Add(score);
-                            account.IndexScore(score);
-                            // The other seat signed in to the same account sees it too.
-                            var other = e.Seats[1 - seat];
-                            if (other.IsAuthenticated && e.AccountIdOf(1 - seat) == e.AccountIdOf(seat))
-                            {
-                                if (!other.Scores.Any(s => s.Id == score.Id)) other.Scores.Add(score);
-                                other.IndexScore(score);
-                            }
-                            status = e.Config.DisplayName + ": score uploaded";
-                        }
+                        KeepScore(e, seat, score);
+                        SetStatus(e.Config.DisplayName + ": score uploaded");
                         Interlocked.Increment(ref revision);
                         UploadQueue.Remove(queued.Key);
                     }
@@ -877,50 +872,55 @@ namespace OurTaiko.Online
         public int PendingCount(OnlineEndpoint e) => UploadQueue.Pending(e.AccountId).Length;
 
         /// <summary>
-        /// Each signed-in seat's queued 段位 attempts on a connected server, after its scores (2P's
-        /// come from a lone 2P; a seat signed in to the same account as 1P shares 1P's queue).
+        /// Each signed-in seat's queued 段位 attempts (2P's come from a lone 2P): to the site, and those a
+        /// version before the site had courses of its own left queued for one of its sources, to that
+        /// source as that version would have sent them.
         /// </summary>
-        async Task DrainDansAsync(OnlineEndpoint e)
+        async Task DrainDansAsync()
         {
-            if (!e.IsConnected) return;
+            var sent = new HashSet<string>();
             for (int seat = 0; seat < OnlineEndpoint.SeatCount; seat++)
             {
-                if (!HasAccount(e, seat) || seat > 0 && HasAccount(e, 0) && e.AccountIdOf(seat) == e.AccountIdOf(0)) continue;
-                if (!await DrainDansAsync(e, seat)) return;
+                // Both seats may be the same account: its attempts go up once.
+                int account = seat;
+                foreach (var e in Endpoints)
+                    if (e.IsConnected && HasAccount(e, account) && sent.Add(e.AccountIdOf(account)))
+                        await DrainDansAsync(e, account, e.AccountIdOf(account), _ => e,
+                            queued => e.AuthorizedAsync(SourceDanRoute(queued), queued.Body, queued.Key, seat: account));
+                var site = SiteEndpoint(account);
+                if (site != null && sent.Add(site.SiteAccountIdOf(account)))
+                    await DrainDansAsync(site, account, site.SiteAccountIdOf(account), score => SourceBeside(site, Json.Optional(score, "source")),
+                        queued => site.AuthorizedSiteAsync(DanResultsRoute, account, body: queued.Body, key: queued.Key));
             }
         }
 
-        /// <summary>Sends the queued 段位 attempts of one seat's account.</summary>
-        /// <returns>False when the server should be tried again later.</returns>
-        async Task<bool> DrainDansAsync(OnlineEndpoint e, int account)
+        /// <summary>
+        /// Where an old attempt goes on its source: dan-results. One from still earlier was queued as a
+        /// count of songs, which only the deprecated dan-attempts takes.
+        /// </summary>
+        static string SourceDanRoute(PendingDanAttempt queued)
+            => Json.Parse(queued.Body)["scores"] is JArray ? DanResultsRoute : "/api/v2/game/dan-attempts";
+
+        /// <summary>
+        /// Sends the attempts queued under one account key, until one should be tried again later.
+        /// </summary>
+        /// <param name="account">The seat the account is signed in to.</param>
+        /// <param name="sourceOf">The endpoint a sent score was played on (null: not known here).</param>
+        async Task DrainDansAsync(OnlineEndpoint e, int account, string queue, Func<JToken, OnlineEndpoint> sourceOf, Func<PendingDanAttempt, Task<string>> send)
         {
-            foreach (var queued in DanQueue.Pending(e.AccountIdOf(account)))
+            foreach (var queued in DanQueue.Pending(queue))
             {
                 try
                 {
                     JObject reply;
                     await e.Transport.WaitAsync();
-                    // Attempts go to dan-results. One still waiting from a version before it was queued as
-                    // a count of songs, which only the deprecated dan-attempts takes.
-                    string path = Json.Parse(queued.Body)["scores"] is JArray ? "/api/v2/game/dan-results" : "/api/v2/game/dan-attempts";
-                    try { reply = Json.Parse(await e.AuthorizedAsync(path, queued.Body, queued.Key, seat: account)); }
+                    try { reply = Json.Parse(await send(queued)); }
                     finally { e.Transport.Release(); }
-                    // The scores the server saved with the attempt: the seat's, as if each had gone up alone.
-                    if (reply["scores"] is JArray saved)
-                        lock (sync)
-                        {
-                            foreach (var item in saved)
-                            {
-                                if (!(item is JObject)) continue;
-                                var score = OnlineScore.From(item);
-                                foreach (var seat in e.Seats)
-                                {
-                                    if (!seat.IsAuthenticated || e.AccountIdOf(Array.IndexOf(e.Seats, seat)) != e.AccountIdOf(account)) continue;
-                                    if (!seat.Scores.Any(x => x.Id == score.Id)) seat.Scores.Add(score);
-                                    seat.IndexScore(score);
-                                }
-                            }
-                        }
+                    // The scores saved with the attempt, one for each sent: the seat's, as if each had gone up alone.
+                    if (reply["scores"] is JArray saved && Json.Parse(queued.Body)["scores"] is JArray scores)
+                        for (int i = 0; i < saved.Count && i < scores.Count; i++)
+                            if (saved[i] is JObject && scores[i] is JObject && sourceOf(scores[i]) is OnlineEndpoint source)
+                                KeepScore(source, account, OnlineScore.From(saved[i]));
                     var award = new DanAward
                     {
                         Profile = reply["profile"] as JObject,
@@ -942,11 +942,23 @@ namespace OurTaiko.Online
                         DanQueue.Reject(queued.Key);
                         lock (sync) danAwards[queued.Key] = new DanAward { Error = error.Message };
                     }
-                    else return false;
+                    else return;
                 }
-                catch (Exception error) { SetStatus(e.Config.DisplayName + ": 段位 result pending (" + error.Message + ")"); return false; }
+                catch (Exception error) { SetStatus(e.Config.DisplayName + ": 段位 result pending (" + error.Message + ")"); return; }
             }
-            return true;
+        }
+
+        /// <summary>Adds a score a server saved to the seat it is of, and to the other when it is signed in to the same account.</summary>
+        void KeepScore(OnlineEndpoint e, int seat, OnlineScore score)
+        {
+            lock (sync)
+                for (int i = 0; i < e.Seats.Length; i++)
+                {
+                    var s = e.Seats[i];
+                    if (!s.IsAuthenticated || e.AccountIdOf(i) != e.AccountIdOf(seat)) continue;
+                    if (!s.Scores.Any(x => x.Id == score.Id)) s.Scores.Add(score);
+                    s.IndexScore(score);
+                }
         }
 
         /// <summary>A new idempotency key for a queued upload: 64 hex digits.</summary>

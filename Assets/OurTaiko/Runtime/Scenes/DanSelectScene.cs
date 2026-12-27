@@ -13,7 +13,7 @@ namespace OurTaiko
     /// <summary>
     /// 段位道場 course select, reached from Entry's board (YataiDON DanSelectScreen with Nijiiro's
     /// dan_select art and PyTaikoGreen's dan_select.lua layout). The courses are read here: each song
-    /// library root's Dan/*.otdan.json, then the DanServerTest/ stand-in for server courses. The
+    /// library root's Dan/*.otdan.json, and the site's packs. The
     /// ribbon of course chips runs along the top, the selected course's songs and exams sit on the
     /// yellow board, and a don opens the confirmation (オプション / はい / いいえ). Courses that cannot
     /// be played (a song not found, a broken file) are listed greyed out with the reason. The 段位道場
@@ -22,9 +22,8 @@ namespace OurTaiko
     /// picture (DanIntroView.Reveal; YataiDON starts them with the screen; issue #39). No timer (user decision: the simulator does not limit the player's time).
     /// The back button in the corner left of the ribbon is the back key for a player without one
     /// (a touch screen; issue #240).
-    /// Three pages (DanSelectPages): ローカル, Fanmade and Database, the online ones listing only the
-    /// official courses and ending with the 外伝 entry, where a course's code is typed to challenge
-    /// it (GET /api/v2/game/dans/{code}); the course then joins the page.
+    /// The pages (DanSelectPages) are ローカル and one a pack, those ending with the 外伝 entry, where a
+    /// course's code is typed to challenge it (GET /api/v2/game/dans/{code}); the course then joins the page.
     /// </summary>
     public sealed class DanSelectScene : MonoBehaviour, ISettledScreen
     {
@@ -91,7 +90,7 @@ namespace OurTaiko
         CodeEntry codeEntry;
         ExamBestLines bestLines;
         /// <summary>The code lookup under way, and the frame the input field consumed a key on.</summary>
-        Task<string> lookup;
+        Task<JObject> lookup;
         string lookupCode;
         int fieldKeyFrame = -1;
         /// <summary>
@@ -156,27 +155,22 @@ namespace OurTaiko
             bgm.StopAudio(); voice.StopAudio();
         }
 
-        static bool Same(DanCourseEntry a, DanCourseEntry b) => a.Course.Id == b.Course.Id && a.Course.Server == b.Course.Server && a.Path == b.Path;
+        static bool Same(DanCourseEntry a, DanCourseEntry b) => a.Course.Id == b.Course.Id && a.Path == b.Path;
 
         /// <summary>
         /// Reads every course and builds the pages:
-        /// the local courses (each library root in order) on the first page, each connected server's
-        /// official courses on its page, the server stand-in's on the page of its server.
+        /// the local courses (each library root in order) on the first page, then a page a pack.
         /// </summary>
         void Load()
         {
             var library = LocalSongLibrary.EnsureInstance();
             var local = library.Songs.Concat(library.Folders.SelectMany(f => f.AllSongs())).Distinct().ToList();
             var online = Online.OnlineManager.EnsureInstance();
-            resolver = new DanCourseResolver(local, (server, id) => FindServerSong(online, server, id));
-            var servers = new List<DanCourseEntry>();
-            if (online.Client != null)
-                foreach (var (server, dans) in online.Client.Dans) servers.AddRange(DanCourseLoader.LoadServer(server, dans, resolver));
-            var standIns = DanCourseLoader.LoadServerTest(Path.Combine(GamePaths.Root, DanCourseLoader.ServerTestFolder), resolver);
+            resolver = new DanCourseResolver(local, online.SourceSong);
             pages.Clear();
-            pages.AddRange(DanSelectPages.Build(DanCourseLoader.LoadLocal(library.Roots, resolver), servers, standIns,
-                Online.ServerConfig.BuiltIn[0].Url, Online.ServerConfig.BuiltIn[1].Url, DanText.LocalPageTitle, DanText.GaidenTitle));
-            foreach (var entry in pages.SelectMany(p => p.Courses).Concat(servers).Distinct())
+            pages.AddRange(DanSelectPages.Build(DanCourseLoader.LoadLocal(library.Roots, resolver),
+                DanCourseLoader.LoadPacks(online.Client?.DanPacks, resolver), language, DanText.LocalPageTitle, DanText.GaidenTitle));
+            foreach (var entry in pages.SelectMany(p => p.Courses))
             {
                 if (entry.Error != null) Log.Warn("Dan", $"Dan course {entry.Path}: {entry.Error}");
                 foreach (string warning in entry.Course.Warnings) Log.Warn("Dan", $"Dan course {entry.Path}: {warning}");
@@ -204,15 +198,6 @@ namespace OurTaiko
             Play(sfx, ka, true);
             OpenPage(next, 0);
             return true;
-        }
-
-        /// <summary>A server's song by id: the endpoint whose base URL the course names, then its song.</summary>
-        static SongDefinition FindServerSong(Online.OnlineManager online, string server, string id)
-        {
-            var endpoints = online.Client?.Endpoints;
-            if (endpoints == null) return null;
-            var ids = new HashSet<string>(endpoints.Where(e => string.Equals(e.Config.baseUrl, server, StringComparison.OrdinalIgnoreCase)).Select(e => e.Id));
-            return online.Songs.FirstOrDefault(s => s.onlineChart != null && ids.Contains(s.onlineChart.Server) && s.onlineChart.Id == id);
         }
 
         /// <summary>
@@ -468,21 +453,19 @@ namespace OurTaiko
             fieldKeyFrame = Time.frameCount;
         }
 
-        /// <summary>Asks the page's server for the course; the answer is taken in Update (PollLookup).</summary>
+        /// <summary>Asks the site for the course; the answer is taken in Update (PollLookup).</summary>
         public void SubmitCode(string typed)
         {
             if (!IsEnteringCode || lookup != null) return;
             string code = DanSelectPages.CleanCode(typed);
             if (code == null) { codeEntry.Say(L10n.Get("Dan", "code.invalid")); return; }
-            string server = pages[Page].Server;
-            var endpoint = Online.OnlineManager.EnsureInstance().Client?.Endpoints
-                .FirstOrDefault(e => string.Equals(e.Config.baseUrl.TrimEnd('/'), server, StringComparison.OrdinalIgnoreCase) && e.IsConnected);
-            if (endpoint == null) { codeEntry.Say(L10n.Get("Dan", "code.notConnected")); return; }
+            var client = Online.OnlineManager.EnsureInstance().Client;
+            if (client == null || !client.Endpoints.Any(e => e.IsConnected && e.Config.site.Length > 0)) { codeEntry.Say(L10n.Get("Dan", "code.notConnected")); return; }
             Play(sfx, don, true);
             codeEntry.Say(L10n.Get("Dan", "code.searching"));
             codeEntry.field.interactable = false;
             lookupCode = code;
-            lookup = endpoint.RequestAsync("/api/v2/game/dans/" + code);
+            lookup = client.DanByCodeAsync(code);
         }
 
         /// <summary>
@@ -503,8 +486,8 @@ namespace OurTaiko
                 return;
             }
             DanCourseEntry entry;
-            try { entry = resolver.Resolve(DanCourse.From(Online.Json.Parse(task.Result), pages[Page].Server), pages[Page].Server + "/api/v2/game/dans/" + lookupCode); }
-            catch (Exception error) when (error is FormatException || error is Online.OnlineException)
+            try { entry = DanCourseLoader.LoadCode(task.Result, lookupCode, resolver); }
+            catch (FormatException error)
             {
                 codeEntry.Say(L10n.Format("Dan", "code.failed", error.Message));
                 return;
@@ -694,7 +677,7 @@ namespace OurTaiko
             view.error.gameObject.SetActive(!entry.IsPlayable);
             view.error.text = entry.Error ?? "";
             view.exams.gameObject.SetActive(entry.IsPlayable);
-            if (entry.IsPlayable) ShowExams(course, DanRecordStore.Shared != null ? DanRecordStore.Shared.ExamBests(DanRecordStore.Key(entry), course) : null);
+            if (entry.IsPlayable) ShowExams(course, DanRecordStore.Shared != null ? DanRecordStore.Shared.ExamBests(entry) : null);
         }
 
         void ShowSong(DanSelectView.SongRowView row, int index, DanSongRef reference, DanResolvedSong resolved)

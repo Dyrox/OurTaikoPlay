@@ -8,12 +8,14 @@ namespace OurTaiko
 {
     /// <summary>
     /// A song of a course. Local courses name the chart by its file's SHA-256 (title and subtitle as a
-    /// fallback) and are played as 1P reads them; a server's courses name the song's id on that
-    /// server and the block's side, and tell whether the block is still the one the course was set
-    /// up on (Available: valid and published).
+    /// fallback) and are played as 1P reads them; the site's courses name the source the song is of,
+    /// its id there and the block's side, and tell whether the block can be played for the course
+    /// (Available).
     /// </summary>
     public sealed class DanSongRef
     {
+        /// <summary>The site's name of the song's source ("fanmade", "official"); empty in a local course.</summary>
+        public string Source = "";
         public string Sha256 = "", Id = "", Side = "", Title = "", Subtitle = "";
         public bool Available = true;
         public Difficulty Difficulty = Difficulty.Oni;
@@ -30,27 +32,26 @@ namespace OurTaiko
         public const int FormatVersion = 1, MaxSongs = 3;
 
         public string Id = "";
-        /// <summary>Null for a local course; otherwise the base URL of the server that hands it out.</summary>
-        public string Server;
+        /// <summary>A course of the player's own files; otherwise one of the site's.</summary>
+        public bool IsLocal = true;
         public readonly Dictionary<string, string> Titles = new Dictionary<string, string>();
         /// <summary>The Nijiiro dan box colour.</summary>
         public int Color;
         /// <summary>
-        /// A server's course: whether an administrator marked it official (the lists show only
-        /// those), and its six-character code (the 外伝 entry takes it).
+        /// A site's course: whether it is in a formal pack (DanPack.Formal), which fixes it and makes
+        /// passing it earn its rank's badge, and its six-character code.
         /// </summary>
-        public bool Official;
+        public bool Formal;
         public string Code = "";
         public readonly List<DanSongRef> Songs = new List<DanSongRef>();
         public readonly List<DanExam> Exams = new List<DanExam>();
         public JToken Rewards;
         public readonly List<string> Warnings = new List<string>();
 
-        public bool IsLocal => Server == null;
-
         /// <summary>
-        /// The rank a server's course names in rewards.dan (五級 6 .. 24 達人; 0..5 are not offered), or
-        /// -1. The result's 昇段 text shows it; nothing is granted here (the online stage does that).
+        /// The rank a site's course names in rewards.dan (五級 6 .. 24 達人; 0..5 are not offered), or
+        /// -1. The result's 昇段 text shows it; nothing is granted here (the site does that, for a
+        /// formal course).
         /// </summary>
         public int DanIndex => !IsLocal && Rewards is JObject rewards && rewards["dan"] is JValue { Type: JTokenType.Integer } dan
             && (long)dan >= PlayerInfo.DanFirst && (long)dan < PlayerInfo.DanCount ? (int)(long)dan : -1;
@@ -67,7 +68,7 @@ namespace OurTaiko
         /// Reads a course from JSON text. Throws FormatException naming what is wrong; tolerated
         /// oddities go to Warnings.
         /// </summary>
-        public static DanCourse Parse(string json, string server = null)
+        public static DanCourse Parse(string json, bool isLocal = true)
         {
             JObject root;
             try
@@ -76,25 +77,25 @@ namespace OurTaiko
                 root = JObject.Load(reader);
             }
             catch (JsonException error) { throw new FormatException("Not a JSON object: " + error.Message); }
-            return From(root, server);
+            return From(root, isLocal);
         }
 
         /// <summary>
-        /// Reads the JSON .otdan.json or a server's /dans holds. A value of the wrong JSON type is a
+        /// Reads the JSON an .otdan.json or the site's /dans holds. A value of the wrong JSON type is a
         /// FormatException too, so a broken course is listed with its reason instead of failing the list.
         /// </summary>
-        public static DanCourse From(JObject root, string server = null)
+        public static DanCourse From(JObject root, bool isLocal = true)
         {
-            try { return Read(root, server); }
+            try { return Read(root, isLocal); }
             catch (Exception error) when (error is InvalidCastException || error is OverflowException || error is ArgumentException)
             { throw new FormatException("A value has the wrong type: " + error.Message, error); }
         }
 
-        static DanCourse Read(JObject root, string server)
+        static DanCourse Read(JObject root, bool isLocal)
         {
             if (root.Value<int?>("format") is int format && format != FormatVersion)
                 throw new FormatException($"Unsupported format {format}.");
-            var course = new DanCourse { Server = server, Id = Text(root, "id") };
+            var course = new DanCourse { IsLocal = isLocal, Id = Text(root, "id") };
             if (course.Id.Length == 0) throw new FormatException("Missing id.");
 
             switch (root["title"])
@@ -107,7 +108,7 @@ namespace OurTaiko
             }
             if (!course.Titles.Values.Any(t => t.Length > 0)) throw new FormatException("Missing title.");
             course.Color = root.Value<int?>("color") ?? 0;
-            course.Official = root.Value<bool?>("official") ?? false;
+            course.Formal = root.Value<bool?>("formal") ?? false;
             course.Code = Text(root, "code").ToUpperInvariant();
 
             if (!(root["songs"] is JArray songs) || songs.Count == 0) throw new FormatException("A course needs songs.");
@@ -117,7 +118,7 @@ namespace OurTaiko
                 if (!(entry is JObject song) || !(song["chart"] is JObject chart)) throw new FormatException("A song needs a chart.");
                 var reference = new DanSongRef
                 {
-                    Sha256 = Text(chart, "sha256").ToLowerInvariant(), Id = Text(chart, "id", numbers: true), Side = Text(chart, "side").ToLowerInvariant(),
+                    Source = isLocal ? "" : Text(chart, "source"), Sha256 = Text(chart, "sha256").ToLowerInvariant(), Id = Text(chart, "id", numbers: true), Side = Text(chart, "side").ToLowerInvariant(),
                     Title = Text(song, "title"), Subtitle = Text(song, "subtitle"), Hidden = song.Value<bool?>("hidden") ?? false,
                     Available = song.Value<bool?>("available") ?? true,
                 };
@@ -125,8 +126,8 @@ namespace OurTaiko
                 var difficulty = name.Length == 0 ? Difficulty.Oni : SongInfo.DifficultyOf(name);
                 if (!difficulty.HasValue || difficulty.Value < Difficulty.Easy) throw new FormatException($"Unknown course '{name}'.");
                 reference.Difficulty = difficulty.Value;
-                if (server == null ? reference.Sha256.Length == 0 && reference.Title.Length == 0 : reference.Id.Length == 0)
-                    throw new FormatException(server == null ? "A local song needs a sha256 or a title." : "A server's song needs an id.");
+                if (isLocal ? reference.Sha256.Length == 0 && reference.Title.Length == 0 : reference.Id.Length == 0 || reference.Source.Length == 0)
+                    throw new FormatException(isLocal ? "A local song needs a sha256 or a title." : "A site's song needs a source and an id.");
                 course.Songs.Add(reference);
             }
 

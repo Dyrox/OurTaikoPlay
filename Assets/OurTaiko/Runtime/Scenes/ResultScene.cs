@@ -217,14 +217,14 @@ namespace OurTaiko
         /// A play from the offline cache is queued for the seat's account on that server
         /// and goes up once the server connects again.
         /// </summary>
-        /// <param name="danServer">
-        /// A 段位 song's: a server that takes an attempt's scores with it, for which the score is
-        /// returned instead of going up alone.
+        /// <param name="withDan">
+        /// The song was played in an attempt at one of the site's 段位 courses: the score is returned to go
+        /// up with the attempt instead of alone.
         /// </param>
         /// <param name="match">The two-player play it is one of the two scores of (MatchOf, SaveRemoteScore).</param>
         /// <returns>The score for the 段位 attempt; null when it was saved or queued here, or is not a result to keep.</returns>
         internal static Newtonsoft.Json.Linq.JObject SaveScore(SongDefinition song, PlayResult result, Online.PlayRecord record, int seat,
-            string danServer = null, Online.ScoreMatch match = null)
+            bool withDan = false, Online.ScoreMatch match = null)
         {
             // Auto play and a custom judge window are not real results.
             if (!result.IsRecordable) return null;
@@ -241,7 +241,7 @@ namespace OurTaiko
                 Drumroll = result.Rolls, MaxCombo = result.MaxCombo, ClearStatus = (int)result.StoredCrown,
                 AdLibGood = result.AdLibGood, AdLibOk = result.AdLibOk, Mines = result.Mines,
             };
-            var withAttempt = danServer != null ? online.Client.DanAttemptScore(danServer, chart, difficulty, score, record, result.Side, seat) : null;
+            var withAttempt = withDan ? online.Client.DanAttemptScore(chart, difficulty, score, record, result.Side, seat) : null;
             if (withAttempt == null) online.Submit(chart, difficulty, score, record, seat, result.Side, match);
             return withAttempt;
         }
