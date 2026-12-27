@@ -28,8 +28,8 @@ namespace OurTaiko
         public string Path;
         public readonly List<DanResolvedSong> Songs = new List<DanResolvedSong>();
         public string Error;
-        /// <summary>The 外伝 entry at the end of an online page: not a course, but where a code is typed.</summary>
-        public bool IsGaiden;
+        /// <summary>「更多」 at the end of the ribbon (DanPackShelf): not a course, but where another pack is chosen.</summary>
+        public bool IsMore;
         public bool IsPlayable => Error == null;
     }
 }

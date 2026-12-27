@@ -6,12 +6,9 @@ namespace OurTaiko
     /// </summary>
     public static class DanText
     {
-        /// <summary>
-        /// The 段位 select's page titles: ローカル here, and below it the 外伝 entry that closes each
-        /// server's page (DanSelectPages.Build).
-        /// </summary>
-        public static string LocalPageTitle => L10n.Get("Dan", "select.pageLocal");
-        public static string GaidenTitle => L10n.Get("Dan", "select.gaiden");
+        /// <summary>The 段位 select's pack of local courses, and 「更多」, which ends its ribbon (DanPackShelf).</summary>
+        public static string LocalPackTitle => L10n.Get("Dan", "pack.local");
+        public static string MoreTitle => L10n.Get("Dan", "select.more");
 
         /// <summary>A 段位's name (0 初級 .. 24 達人, DanResultFlow.RankKey); "" outside that range.</summary>
         public static string RankName(int danIndex) => DanResultFlow.RankKey(danIndex) is string key ? L10n.Get("Dan", key) : "";

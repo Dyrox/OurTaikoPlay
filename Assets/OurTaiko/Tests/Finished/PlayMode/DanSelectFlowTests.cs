@@ -1,9 +1,16 @@
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
+using OurTaiko.Online;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 
@@ -35,9 +42,22 @@ namespace OurTaiko.Tests
             File.WriteAllText(Path.Combine(DanFolder, "3 broken.otdan.json"), "{");
         }
 
+        OnlineFixture fixture;
+        Keyboard keyboard;
+        InputSettings.BackgroundBehavior originalBackground;
+        InputSettings.EditorInputBehaviorInPlayMode originalEditorBehavior;
+
         [TearDown]
         public void Cleanup()
         {
+            if (keyboard != null)
+            {
+                InputSystem.RemoveDevice(keyboard);
+                InputSystem.settings.backgroundBehavior = originalBackground;
+                InputSystem.settings.editorInputBehaviorInPlayMode = originalEditorBehavior;
+                keyboard = null;
+            }
+            if (fixture != null) { fixture.Dispose(); fixture = null; TestData.UseServers(); }
             if (Directory.Exists(DanFolder)) Directory.Delete(DanFolder, true);
             if (SceneSwitcher.Instance != null) Object.Destroy(SceneSwitcher.Instance.gameObject);
         }
@@ -64,7 +84,10 @@ namespace OurTaiko.Tests
             var scene = Object.FindAnyObjectByType<DanSelectScene>();
             var view = scene.view;
             yield return WaitUntil(() => scene.IntroDone, 15, "The intro never ended.");
-            Assert.That(scene.Courses.Count, Is.EqualTo(3));
+            // No site here: the local courses are the only pack, and 「更多」 ends the ribbon.
+            Assert.That(scene.Shelf.Current.IsLocal, Is.True);
+            Assert.That(scene.Courses.Count, Is.EqualTo(4));
+            Assert.That(scene.Courses[3].IsMore, Is.True);
             Assert.That(scene.Courses[0].IsPlayable, Is.True, scene.Courses[0].Error);
             Assert.That(scene.Courses[1].Error, Is.EqualTo(L10n.Format("Dan", "resolve.songNotFound", "Nowhere")));
             Assert.That(scene.Courses[2].IsPlayable, Is.False);
@@ -125,6 +148,163 @@ namespace OurTaiko.Tests
             scene.BackButton.hit.Clicked();
             Assert.That(scene.HasLeft, Is.True);
             yield return WaitForScene(SceneSwitcher.EntryScene);
+        }
+
+        /// <summary>
+        /// With the drum alone: the newest formal pack to begin with, 「更多」 one ka to the left, and on
+        /// its plate another pack, the local courses and a course by its code; then back from a play on
+        /// the course left.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator MoreOpensThePlateWhereAPackOrACodeIsChosen()
+        {
+            fixture = new OnlineFixture { SiteSources = new[] { "fanmade", "official" } };
+            var chart = new OnlineFixture.Chart { Title = "Site Song", Tja = Encoding.UTF8.GetBytes(OnlineFixture.SimpleTja("Oni", 1, 240)), Audio = File.ReadAllBytes("Assets/OurTaiko/DefaultSkin/Sounds/don.ogg"), Difficulties = new List<(string, int, string)> { ("Oni", 8, "") } };
+            fixture.Charts.Add(chart);
+            JObject Course(string id, string code, int rank) => new JObject
+            {
+                ["format"] = 1, ["id"] = id, ["title"] = new JObject { ["ja"] = id }, ["color"] = 2, ["code"] = code, ["exams"] = new JArray(),
+                ["songs"] = new JArray(new JObject { ["chart"] = new JObject { ["source"] = "official", ["id"] = chart.Id, ["course"] = "Oni", ["side"] = "single" }, ["title"] = "Site Song", ["available"] = true }),
+                ["rewards"] = new JObject { ["dan"] = rank },
+            };
+            JObject Pack(string id, bool formal, params JObject[] dans) => new JObject
+                { ["id"] = id, ["title"] = new JObject { ["en"] = id }, ["description"] = new JObject(), ["formal"] = formal, ["dans"] = new JArray(dans) };
+            fixture.DanPacks = new JArray(
+                Pack("Fan Pack", false, Course("fan", "FAN001", 8), Course("shared", "SHARED", 11)),
+                Pack("Formal 2026", true, Course("kyu", "KYU001", 6), Course("shared", "SHARED", 11)));
+            fixture.UnlistedDans = new JArray(Course("hidden", "ABC123", 24));
+            TestData.UseServers();
+            OnlineManager.Instance.UseUnsavedSite(TestData.OnlineCache, fixture.BaseUrl,
+                ("Fanmade", "https://fanmade.example", "fanmade"), ("Database", "https://database.example", "official"));
+            var input = InputSystem.settings;
+            originalBackground = input.backgroundBehavior;
+            originalEditorBehavior = input.editorInputBehaviorInPlayMode;
+            input.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            input.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+            keyboard = InputSystem.AddDevice<Keyboard>("DanKeyboard");
+            keyboard.MakeCurrent();
+
+            // The screen is up before the site has answered: the local courses, until the packs come.
+            yield return SceneManager.LoadSceneAsync(SceneSwitcher.DanSelectScene);
+            yield return null;
+            var scene = Object.FindAnyObjectByType<DanSelectScene>();
+            yield return WaitUntil(() => scene.IntroDone && !SceneSwitcher.Instance.IsInputBlocked, 15, "The doors never opened.");
+            Assert.That(scene.Shelf.Current.IsLocal, Is.True);
+            yield return TestData.Connect();
+            yield return null;
+            Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"), "The formal one, though a fan pack is listed before it.");
+            Assert.That(scene.Courses.Select(c => c.Course.Id), Is.EqualTo(new[] { "kyu", "shared", DanPackShelf.MoreId }));
+            Assert.That(scene.Courses[0].Error, Is.Null);
+            Assert.That(scene.PackLabel.name.text, Is.EqualTo("Formal 2026"));
+
+            // One ka to the left of the first is the last: 「更多」.
+            yield return Hit(Key.D);
+            Assert.That(scene.Courses[scene.Flow.Selected].IsMore, Is.True);
+            yield return null;
+            Assert.That(scene.view.error.text, Is.EqualTo(L10n.Get("Dan", "select.moreHint")));
+            Assert.That(scene.view.exams.gameObject.activeSelf, Is.False);
+            TestCapture.Capture("DanSelectMore.png");
+
+            // The don that opens the plate does not also take what is on it.
+            var board = scene.Board;
+            yield return Hit(Key.F);
+            Assert.That(board.Current, Is.EqualTo(DanPackBoard.Page.Packs));
+            Assert.That(scene.IsSettled, Is.False);
+            Assert.That(board.Packs.Select(p => p.Id), Is.EqualTo(new[] { "Fan Pack", "Formal 2026", DanPack.LocalId }));
+            Assert.That(board.Focus, Is.EqualTo(1), "On the pack that is open.");
+            yield return new WaitForSecondsRealtime(0.2f);
+            TestCapture.Capture("DanPackBoard.png");
+
+            // Another pack; the don that chose it does not open its first course.
+            yield return Hit(Key.D);
+            yield return Hit(Key.J);
+            Assert.That(board.IsOpen, Is.False);
+            Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Fan Pack"));
+            Assert.That((scene.Flow.State, scene.Flow.Selected), Is.EqualTo((DanSelectFlow.Phase.Browsing, 0)));
+
+            // The local courses are the last of the packs; Esc closes the plate and nothing else.
+            yield return Hit(Key.D);
+            yield return Hit(Key.F);
+            yield return Hit(Key.Escape);
+            Assert.That(board.IsOpen, Is.False);
+            Assert.That(scene.HasLeft, Is.False, "The Esc that closed the plate leaves the screen up.");
+            yield return Hit(Key.F);
+            yield return Hit(Key.K);
+            yield return Hit(Key.K);
+            yield return Hit(Key.F);
+            Assert.That(scene.Shelf.Current.IsLocal, Is.True);
+
+            // A course by its code, from the formal pack: a tap on the pack's name opens the plate as well.
+            Tap(scene.PackLabel.root);
+            yield return null;
+            yield return Hit(Key.D);
+            yield return Hit(Key.F);
+            Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"));
+            yield return Hit(Key.D);
+            yield return Hit(Key.F);
+            yield return Hit(Key.K);
+            yield return Hit(Key.K);
+            Assert.That(board.Focus, Is.EqualTo(board.FirstButton));
+            yield return Hit(Key.F);
+            Assert.That(board.Current, Is.EqualTo(DanPackBoard.Page.Code));
+            yield return WaitUntil(() => board.field.isFocused, 2, "The code's field never took the caret.");
+            board.field.text = "zzz999";
+            Assert.That(board.field.text, Is.EqualTo("ZZZ999"));
+            // Typed letters are the drum's keys too: they do nothing here.
+            yield return Hit(Key.D);
+            Assert.That((board.Current, board.Focus), Is.EqualTo((DanPackBoard.Page.Code, 0)));
+            board.field.onSubmit.Invoke(board.field.text);
+            yield return WaitUntil(() => board.message.text == L10n.Format("Dan", "code.notFound", "ZZZ999"), 5, () => "The code's answer: " + board.message.text);
+            TestCapture.Capture("DanPackBoardCode.png");
+            yield return WaitUntil(() => board.field.isFocused, 2, "The field did not take typing again.");
+            board.field.text = "abc123";
+            board.field.onSubmit.Invoke(board.field.text);
+            yield return WaitUntil(() => !board.IsOpen, 5, () => "The code's answer: " + board.message.text);
+            Assert.That(scene.Courses.Select(c => c.Course.Id), Is.EqualTo(new[] { "kyu", "shared", "hidden", DanPackShelf.MoreId }));
+            Assert.That(scene.Flow.Selected, Is.EqualTo(2));
+
+            // It starts with the pack's highest rank, not its own, and the screen comes back to it.
+            yield return Hit(Key.F);
+            Assert.That(scene.Flow.State, Is.EqualTo(DanSelectFlow.Phase.Confirm));
+            yield return new WaitForSecondsRealtime(0.6f);
+            scene.Ka(-1);
+            scene.Don();
+            var switcher = SceneSwitcher.Instance;
+            Assert.That((switcher.SelectedDan.Course.Id, switcher.SelectedDanPack, switcher.DanIndexMax), Is.EqualTo(("hidden", "Formal 2026", 11)));
+            yield return WaitUntil(() => SceneSwitcher.CurrentScene == SceneSwitcher.DanPlayScene && !switcher.IsInputBlocked, 30, "The course never started.");
+            switcher.SwitchScene(SceneSwitcher.DanSelectScene);
+            yield return WaitForScene(SceneSwitcher.DanSelectScene);
+            scene = Object.FindAnyObjectByType<DanSelectScene>();
+            Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"));
+            Assert.That(scene.Courses[scene.Flow.Selected].Course.Id, Is.EqualTo("hidden"));
+        }
+
+        /// <summary>A key pressed for a few frames, then let go.</summary>
+        IEnumerator Hit(Key key)
+        {
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState(key));
+            yield return null;
+            yield return null;
+            yield return null;
+            InputSystem.QueueStateEvent(keyboard, new KeyboardState());
+            yield return null;
+            yield return null;
+        }
+
+        /// <summary>A pointer's tap in the middle of a rect, through whatever lies over it.</summary>
+        static void Tap(RectTransform rect)
+        {
+            Canvas.ForceUpdateCanvases();
+            var data = new PointerEventData(EventSystem.current)
+            {
+                button = PointerEventData.InputButton.Left,
+                position = RectTransformUtility.WorldToScreenPoint(null, rect.TransformPoint(rect.rect.center)),
+            };
+            var hits = new List<RaycastResult>();
+            EventSystem.current.RaycastAll(data, hits);
+            Assert.That(hits.Count, Is.GreaterThan(0));
+            Assert.That(hits[0].gameObject.transform.IsChildOf(rect), Is.True, rect.name + " is under " + hits[0].gameObject.name);
+            ExecuteEvents.ExecuteHierarchy(hits[0].gameObject, data, ExecuteEvents.pointerClickHandler);
         }
 
         static IEnumerator WaitUntil(System.Func<bool> condition, float seconds, string message = "Timed out waiting on the course select.") =>

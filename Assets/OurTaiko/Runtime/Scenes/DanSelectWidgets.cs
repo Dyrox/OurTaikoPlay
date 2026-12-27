@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using TMPro;
 using UnityEngine;
@@ -8,46 +7,68 @@ using UnityEngine.UI;
 namespace OurTaiko
 {
     /// <summary>
-    /// The 段位道場 select's page tabs (ローカル / Fanmade / Database); the back button is DanBackButton and
-    /// the 外伝 code entry CodeEntry below. All are built at run time over the saved scene, in its
-    /// 1920×1080 top-left pixels, in the UI face of each text (SkinUi.UseUiFont).
+    /// The 段位道場 select's corner label: which pack is on the ribbon, and whether it is a formal one. A
+    /// tap on it opens the pack list, as 「更多」 does. Built at run time over the saved scene, in its
+    /// 1920×1080 top-left pixels, as the back button (DanBackButton) is.
     /// </summary>
-    public sealed class PageTabs
+    public sealed class DanPackLabel
     {
         /// <summary>
-        /// The tabs' place and size.
-        /// Stacked right of the ribbon, above the yellow board (where the arcade has its OK button and
-        /// timer): the ribbon's 20 places end at x 1544, the board's top is at y 182.
+        /// Right of the ribbon, above the yellow board (where the arcade has its OK button and timer):
+        /// the ribbon's 20 places end at x 1544, the board's top is at y 182.
         /// </summary>
-        public const float Left = 1640, Top = 24, Width = 240, Height = 40, Gap = 8;
+        public const float Left = 1610, Top = 24, Width = 286, Height = 136;
+        const float Pad = 18, NameTop = 50, TagHeight = 32;
         public readonly RectTransform root;
-        public readonly List<TextMeshProUGUI> labels = new List<TextMeshProUGUI>();
-        public readonly List<Image> backs = new List<Image>();
+        public readonly TextMeshProUGUI name;
+        public readonly PointerRelay hit;
+        readonly Image formal;
 
-        public PageTabs(RectTransform canvas, IReadOnlyList<string> titles, Action<int> tapped)
+        public DanPackLabel(RectTransform canvas, Action tapped)
         {
-            root = DanSelectUi.Rect("PageTabs", canvas, Left, Top, Width, titles.Count * (Height + Gap) - Gap);
-            for (int i = 0; i < titles.Count; i++)
-            {
-                int index = i;
-                var back = DanSelectUi.Box("Tab" + i, root, 0, i * (Height + Gap), Width, Height, new Color(0, 0, 0, 0.55f));
-                var label = DanSelectUi.Text("Label", back.rectTransform, titles[i], 26, 0, 0, Width, Height);
-                var hit = back.gameObject.AddComponent<PointerRelay>();
-                hit.Clicked = () => tapped(index);
-                backs.Add(back);
-                labels.Add(label);
-            }
+            var back = SettingsShapes.Box("PackLabel", canvas, new Color(0, 0, 0, 0.62f), 20);
+            back.raycastTarget = true;
+            root = back.rectTransform;
+            root.sizeDelta = new Vector2(Width, Height);
+            root.TopLeft(Left, Top);
+            var caption = Text("Caption", root, 22, Pad, 10, Width - Pad * 2, 32);
+            caption.color = new Color(1, 1, 1, 0.7f);
+            caption.alignment = TextAlignmentOptions.Left;
+            caption.text = L10n.Get("Dan", "pack.caption");
+            // Two lines, the letters as large as fit them.
+            name = Text("Name", root, 32, Pad, NameTop, Width - Pad * 2, Height - NameTop - 10);
+            name.textWrappingMode = TextWrappingModes.Normal;
+            name.enableAutoSizing = true;
+            name.fontSizeMin = 14;
+            name.fontSizeMax = 32;
+            string word = L10n.Get("Dan", "pack.formal");
+            formal = SettingsShapes.Box("Formal", root, GlassPalette.Accent, TagHeight / 2);
+            var tag = Text("Word", formal.transform, 20, 0, 0, 0, TagHeight);
+            tag.text = word;
+            float width = Mathf.Ceil(tag.GetPreferredValues(word).x) + 28;
+            tag.rectTransform.sizeDelta = new Vector2(width, TagHeight);
+            tag.rectTransform.TopLeft(0, 0);
+            formal.rectTransform.sizeDelta = new Vector2(width, TagHeight);
+            formal.rectTransform.TopLeft(Width - Pad - width, 11);
+            hit = root.gameObject.AddComponent<PointerRelay>();
+            hit.Clicked = tapped;
         }
 
-        /// <summary>Lights the current page's tab and dims the others.</summary>
-        public void Show(int current)
+        static TextMeshProUGUI Text(string name, Transform parent, float size, float x, float y, float width, float height)
         {
-            for (int i = 0; i < labels.Count; i++)
-            {
-                bool on = i == current;
-                labels[i].color = on ? Color.white : new Color(1, 1, 1, 0.55f);
-                backs[i].color = on ? new Color(0.1f, 0.45f, 0.3f, 0.9f) : new Color(0, 0, 0, 0.55f);
-            }
+            var text = SkinUi.Text(name, parent, size);
+            text.rectTransform.sizeDelta = new Vector2(width, height);
+            text.rectTransform.TopLeft(x, y);
+            return text;
+        }
+
+        /// <summary>Names the pack on the ribbon; without one the label is hidden.</summary>
+        public void Show(DanPack pack, string language)
+        {
+            root.gameObject.SetActive(pack != null);
+            if (pack == null) return;
+            name.text = pack.Title(language);
+            formal.gameObject.SetActive(pack.Formal);
         }
     }
 
@@ -55,12 +76,12 @@ namespace OurTaiko
     /// The 段位道場 select's back button: the back key for a player who has none. A touch screen has no
     /// Esc, and iOS no system back gesture, so without it the only way out of the screen was to quit
     /// the game (issue #240). A round icon button (RoundButton) with the back arrow, always shown, as
-    /// the page tabs are, and built the same way.
+    /// the pack label is, and built the same way.
     /// </summary>
     public sealed class DanBackButton
     {
         /// <summary>
-        /// The corner left of the ribbon, level with the page tabs' top: the first chip's centre is at
+        /// The corner left of the ribbon, level with the pack label's top: the first chip's centre is at
         /// DanSelectScene.RibbonLeft (220) and its arrow reaches x 115, so the button ends at 104.
         /// </summary>
         public const float Left = 24, Top = 24, Size = RoundButton.DesignSize;
@@ -74,80 +95,6 @@ namespace OurTaiko
             hit = root.gameObject.AddComponent<PointerRelay>();
             hit.Clicked = tapped;
         }
-    }
-
-    /// <summary>
-    /// The 外伝 code entry: a scrim over the whole screen (a tap on it cancels) and a box with the
-    /// page's title, a field for six letters and digits (typed letters become capitals), a message
-    /// line and a hint. Hidden until Open.
-    /// </summary>
-    public sealed class CodeEntry
-    {
-        public readonly RectTransform root;
-        public readonly TMP_InputField field;
-        public readonly TextMeshProUGUI title, message;
-        readonly Action<string> submit;
-
-        /// <param name="submit">Takes the typed text when the field is submitted (Enter).</param>
-        /// <param name="cancel">A tap on the scrim.</param>
-        /// <param name="keyConsumed">Called when the field ends an edit: the key that ended it was the field's.</param>
-        public CodeEntry(RectTransform canvas, Action<string> submit, Action cancel, Action keyConsumed)
-        {
-            this.submit = submit;
-            root = DanSelectUi.Rect("CodeEntry", canvas, 0, 0, 1920, 1080);
-            var scrim = DanSelectUi.Box("Scrim", root, 0, 0, 1920, 1080, new Color(0, 0, 0, 0.6f));
-            scrim.gameObject.AddComponent<PointerRelay>().Clicked = cancel;
-            var box = DanSelectUi.Box("Box", root, 560, 300, 800, 320, new Color(0.08f, 0.08f, 0.1f, 0.96f));
-            title = DanSelectUi.Text("Title", box.rectTransform, L10n.Get("Dan", "code.title"), 36, 0, 24, 800, 50);
-            // TMP's stock input field, restyled: six capitals, wide spacing, the UI face.
-            var resources = new TMP_DefaultControls.Resources();
-            var fieldObject = TMP_DefaultControls.CreateInputField(resources);
-            fieldObject.name = "Code";
-            var rect = fieldObject.GetComponent<RectTransform>();
-            rect.SetParent(box.rectTransform, false);
-            DanSelectUi.Place(rect, 160, 100, 480, 80);
-            field = fieldObject.GetComponent<TMP_InputField>();
-            field.characterLimit = 6;
-            field.contentType = TMP_InputField.ContentType.Alphanumeric;
-            field.onValueChanged.AddListener(v => { string up = v.ToUpperInvariant(); if (up != v) field.text = up; });
-            field.onSubmit.AddListener(v => submit(v));
-            field.onEndEdit.AddListener(_ => keyConsumed());
-            var image = fieldObject.GetComponent<Image>();
-            image.color = new Color(1, 1, 1, 0.95f);
-            foreach (var text in fieldObject.GetComponentsInChildren<TextMeshProUGUI>(true))
-            {
-                text.fontSize = 40;
-                text.characterSpacing = 20;
-                text.alignment = TextAlignmentOptions.Center;
-                text.color = text == field.textComponent ? new Color(0.1f, 0.1f, 0.1f) : new Color(0.5f, 0.5f, 0.5f);
-                // Dark text on the white field: the plain face, no outline.
-                UiFonts.Use(text, outlined: false);
-            }
-            if (field.placeholder is TextMeshProUGUI placeholder) placeholder.text = "ABC123";
-            message = DanSelectUi.Text("Message", box.rectTransform, "", 24, 0, 200, 800, 40);
-            var hint = DanSelectUi.Text("Hint", box.rectTransform, L10n.Get("Dan", "code.hint"), 22, 0, 250, 800, 40);
-            hint.color = new Color(1, 1, 1, 0.6f);
-            root.gameObject.SetActive(false);
-        }
-
-        /// <summary>Shows the entry, empty, for the page named and puts the caret in its field.</summary>
-        public void Open(string pageTitle)
-        {
-            title.text = L10n.Format("Dan", "code.titleFor", pageTitle);
-            field.text = "";
-            field.interactable = true;
-            message.text = "";
-            root.gameObject.SetActive(true);
-            field.ActivateInputField();
-        }
-
-        public void Close()
-        {
-            field.DeactivateInputField();
-            root.gameObject.SetActive(false);
-        }
-
-        public void Say(string text) => message.text = text;
     }
 
     /// <summary>
@@ -300,48 +247,6 @@ namespace OurTaiko
             labels[row][segment].gameObject.SetActive(value != null);
             values[row][segment].gameObject.SetActive(value != null);
             values[row][segment].text = value ?? "";
-        }
-    }
-
-    /// <summary>Builders for the pieces above, in top-left pixels of their parent.</summary>
-    static class DanSelectUi
-    {
-        /// <summary>A top-left anchored rectangle at (x, y) of the design's 1920×1080.</summary>
-        public static RectTransform Rect(string name, RectTransform parent, float x, float y, float width, float height)
-        {
-            var rect = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
-            rect.SetParent(parent, false);
-            Place(rect, x, y, width, height);
-            return rect;
-        }
-
-        /// <summary>Anchors and pivots a rect at its parent's top left, its corner at (x, y).</summary>
-        public static void Place(RectTransform rect, float x, float y, float width, float height)
-        {
-            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
-            rect.anchoredPosition = new Vector2(x, -y);
-            rect.sizeDelta = new Vector2(width, height);
-        }
-
-        public static Image Box(string name, RectTransform parent, float x, float y, float width, float height, Color color)
-        {
-            var image = Rect(name, parent, x, y, width, height).gameObject.AddComponent<Image>();
-            image.color = color;
-            return image;
-        }
-
-        /// <summary>A centred one-line label in the UI face that takes no pointer.</summary>
-        public static TextMeshProUGUI Text(string name, RectTransform parent, string text, float size, float x, float y, float width, float height)
-        {
-            var label = Rect(name, parent, x, y, width, height).gameObject.AddComponent<TextMeshProUGUI>();
-            label.fontSize = size;
-            label.alignment = TextAlignmentOptions.Center;
-            label.textWrappingMode = TextWrappingModes.NoWrap;
-            label.overflowMode = TextOverflowModes.Overflow;
-            label.raycastTarget = false;
-            label.text = text;
-            label.UseUiFont();
-            return label;
         }
     }
 }

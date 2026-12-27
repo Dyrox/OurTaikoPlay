@@ -1,14 +1,20 @@
 key,en,ja,zh-Hans,comment
-select.pageLocal,Local,ローカル,本地,Dan-i Dojo select: page tab and code-entry title for the local courses
-select.gaiden,Gaiden,外伝,外传,Dan-i Dojo select: the entry where a course code is typed; written top to bottom on its chip and plate
-select.gaidenHint,Enter a dan code to take on a course that is not listed.\nHit Don to enter a code,段位コードを入力して、一覧にない段位に挑戦できます。\nドンでコードを入力,输入段位代码，可以挑战列表中没有的段位。\n敲击咚输入代码,Dan-i Dojo select: shown on the Gaiden plate instead of songs
+select.more,More,もっと,更多,"Dan-i Dojo select: the plaque that ends the ribbon and opens the list of dan packs; written top to bottom on its chip and plate"
+select.moreHint,Choose another dan pack or enter a dan code.\nHit Don to open the list,ほかの段位パックを選んだり、段位コードを入力したりできます。\nドンで一覧を開く,可以选择其他段位包，或输入段位代码。\n敲击咚打开列表,Dan-i Dojo select: shown on the More plate instead of songs
 select.best,Best,自己ベスト,个人最佳,Dan-i Dojo select: small label under each exam condition before the player's best value
-select.empty,No dan courses\nPut .otdan.json files in Dan/ in a song folder,段位がありません\n曲フォルダの Dan/ に .otdan.json を置いてください,没有段位\n请把 .otdan.json 放进歌曲文件夹的 Dan/ 中,Dan-i Dojo select: shown when no course is found (scene label)
-code.title,Enter Dan Code,段位コードを入力,输入段位代码,Dan code entry: dialog title
-code.titleFor,Enter {0} Dan Code,{0} の段位コードを入力,输入{0}的段位代码,Dan code entry: dialog title; {0} = page name (Local / Fanmade / Database)
-code.hint,Enter: confirm   Esc: back,Enter で決定　Esc で戻る,Enter 确定　Esc 返回,Dan code entry: key hint (key names stay)
+select.empty,"No dan packs yet\nConnect to the server, or put .otdan.json files in Dan/ in a song folder.\nHit Don to enter a dan code",段位パックがありません\nサーバーに接続するか、曲フォルダの Dan/ に .otdan.json を置いてください。\nドンで段位コードを入力,还没有段位包\n请连接服务器，或把 .otdan.json 放进歌曲文件夹的 Dan/ 中。\n敲击咚可以输入段位代码,Dan-i Dojo select: shown on the More plate instead of select.moreHint when there is no pack at all
+pack.local,Local,ローカル,本地,Dan-i Dojo select: name of the pack of local courses
+pack.caption,Dan Pack,段位パック,段位包,Dan-i Dojo select: small caption over the open pack's name in the corner; a tap opens the list
+pack.title,Dan Packs,段位パックを選ぶ,选择段位包,Dan pack list: title
+pack.count,{0} dans,{0} 個の段位,{0} 个段位,Dan pack list: under a pack's name; {0} = how many courses it has
+pack.formal,Official,公式,正式,Dan pack list: tag of a formal pack (passing its courses earns the badge)
+pack.current,Current,表示中,当前,Dan pack list: tag of the pack that is on the ribbon
+pack.none,No dan packs yet,段位パックがありません,还没有段位包,Dan pack list: shown when there is no pack at all
+pack.keys,Ka: move      Don: confirm,カッ：えらぶ      ドン：けってい,咔：切换      咚：确认,Dan pack list: footer
+code.title,Enter Dan Code,段位コードを入力,输入段位代码,Dan pack list: button that opens the code entry; and the entry's title
+code.hint,Enter: confirm      Esc: back,Enter：けってい      Esc：もどる,Enter：确认      Esc：返回,Dan code entry: footer (key names stay)
 code.invalid,Enter a 6-character code of letters and digits.,英数字 6 文字のコードを入力してください,请输入 6 位字母或数字的代码,Dan code entry: the typed code is not 6 letters/digits
-code.notConnected,Not connected to the server.,サーバーに接続していません,未连接到服务器,Dan code entry: the page's server is offline
+code.notConnected,Not connected to the server.,サーバーに接続していません,未连接到服务器,Dan code entry: no server is connected
 code.searching,Searching…,検索中…,搜索中…,Dan code entry: waiting for the server
 code.notFound,No dan course has the code {0}.,コード {0} の段位はありません,没有代码为 {0} 的段位,Dan code entry: server has no course; {0} = code
 code.failed,Could not get the course: {0},取得できませんでした: {0},获取失败：{0},Dan code entry: lookup failed; {0} = error from the server

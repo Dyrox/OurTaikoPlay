@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using TMPro;
@@ -12,8 +12,8 @@ namespace OurTaiko
 {
     /// <summary>
     /// 段位道場 course select, reached from Entry's board (YataiDON DanSelectScreen with Nijiiro's
-    /// dan_select art and PyTaikoGreen's dan_select.lua layout). The courses are read here: each song
-    /// library root's Dan/*.otdan.json, and the site's packs. The
+    /// dan_select art and PyTaikoGreen's dan_select.lua layout). The courses are read here: the
+    /// site's packs, and each song library root's Dan/*.otdan.json, the pack of local courses. The
     /// ribbon of course chips runs along the top, the selected course's songs and exams sit on the
     /// yellow board, and a don opens the confirmation (オプション / はい / いいえ). Courses that cannot
     /// be played (a song not found, a broken file) are listed greyed out with the reason. The 段位道場
@@ -22,16 +22,17 @@ namespace OurTaiko
     /// picture (DanIntroView.Reveal; YataiDON starts them with the screen; issue #39). No timer (user decision: the simulator does not limit the player's time).
     /// The back button in the corner left of the ribbon is the back key for a player without one
     /// (a touch screen; issue #240).
-    /// The pages (DanSelectPages) are ローカル and one a pack, those ending with the 外伝 entry, where a
-    /// course's code is typed to challenge it (GET /api/v2/game/dans/{code}); the course then joins the page.
+    /// One pack is on the ribbon at a time (DanPackShelf), the newest formal one to begin with. The
+    /// ribbon ends with 「更多」, which opens the pack list (DanPackBoard): another pack is chosen there,
+    /// or a course's code typed (GET /api/v2/game/dans/{code}), whose course then joins the ribbon.
     /// </summary>
     public sealed class DanSelectScene : MonoBehaviour, ISettledScreen
     {
         /// <summary>
-        /// The ribbon, as the arcade lays it out: every course of the page in order from the left, the
+        /// The ribbon, as the arcade lays it out: every course of the pack in order from the left, the
         /// first chip's centre at RibbonLeft and each next one RibbonPitch to the right; the selected
         /// chip stands SelectedDrop lower. The arcade's chips are 63×157 px, the folder art's 69×162
-        /// (opaque), so the chips are drawn at ChipScale. A page of more than RibbonChips courses
+        /// (opaque), so the chips are drawn at ChipScale. A ribbon of more than RibbonChips courses
         /// shows RibbonChips of them and scrolls to keep the selected one in view.
         /// </summary>
         public const float RibbonLeft = 220, RibbonPitch = 68, ChipScale = 0.92f, SelectedDrop = 24;
@@ -55,12 +56,13 @@ namespace OurTaiko
         public AudioClip introSound;
 
         public DanSelectFlow Flow { get; private set; }
-        /// <summary>The current page's courses.</summary>
-        public IReadOnlyList<DanCourseEntry> Courses => courses;
-        public IReadOnlyList<DanSelectPage> Pages => pages;
-        public int Page { get; private set; }
-        public bool IsEnteringCode => codeEntry != null && codeEntry.root.gameObject.activeSelf;
-        public string CodeMessage => codeEntry?.message.text ?? "";
+        /// <summary>The packs and which one is open.</summary>
+        public DanPackShelf Shelf { get; private set; }
+        /// <summary>The ribbon: the open pack's courses, then 「更多」.</summary>
+        public IReadOnlyList<DanCourseEntry> Courses => Shelf.Courses;
+        /// <summary>The pack list and the code entry on it.</summary>
+        public DanPackBoard Board { get; private set; }
+        public DanPackLabel PackLabel { get; private set; }
         public bool HasLeft { get; private set; }
         public OptionMenu Options { get; private set; }
         /// <summary>The back button: a tap on it is the back key (Back).</summary>
@@ -71,8 +73,8 @@ namespace OurTaiko
         /// </summary>
         public bool FullIntro { get; private set; }
         public bool IntroDone => intro == null || !intro.IsPlaying && !double.IsNaN(introStartedAt);
-        /// <summary>The doors have opened and no code is being typed.</summary>
-        public bool IsSettled => IntroDone && !HasLeft && !IsEnteringCode;
+        /// <summary>The doors have opened and the pack list is not over the screen.</summary>
+        public bool IsSettled => IntroDone && !HasLeft && !Board.IsOpen;
         /// <summary>
         /// Whether the music and the welcome voice have started: they wait for the board to show
         /// (issue #39).
@@ -80,19 +82,23 @@ namespace OurTaiko
         public bool MusicStarted { get; private set; }
         bool introSoundPlayed;
 
-        List<DanCourseEntry> courses = new List<DanCourseEntry>();
-        readonly List<DanSelectPage> pages = new List<DanSelectPage>();
+        /// <summary>
+        /// The courses fetched by code since the player came from Entry, by pack: they are on the ribbon
+        /// again after a play.
+        /// </summary>
+        static Dictionary<string, List<DanCourseEntry>> byCode = new Dictionary<string, List<DanCourseEntry>>();
         readonly Dictionary<SongDefinition, SongInfo> displayInfo = new Dictionary<SongDefinition, SongInfo>();
         SceneSwitcher switcher;
         OptionPanel optionPanel;
         DanCourseResolver resolver;
-        PageTabs tabs;
-        CodeEntry codeEntry;
         ExamBestLines bestLines;
-        /// <summary>The code lookup under way, and the frame the input field consumed a key on.</summary>
+        /// <summary>The code lookup under way.</summary>
         Task<JObject> lookup;
+        CancellationTokenSource lookupCancel;
         string lookupCode;
-        int fieldKeyFrame = -1;
+        /// <summary>The site's answer the shelf was built from, and whether the player has done anything on it yet.</summary>
+        JArray shownPacks;
+        bool touched;
         /// <summary>
         /// ribbonFrom/To: the first course shown (fractional while the ribbon scrolls); dropFrom: the
         /// course selected before the last move, rising back into line.
@@ -106,24 +112,27 @@ namespace OurTaiko
 
         public double Now => GameTimeline.FrameTime * 1000;
 
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStatics() => byCode = new Dictionary<string, List<DanCourseEntry>>();
+
         void Awake()
         {
             switcher = SceneSwitcher.EnsureInstance();
             // 段位道場 is single-player: Entry keeps 2P off its board, and the course plays one seat.
             switcher.SeatLeadAlone();
             language = SettingManager.EnsureInstance().Settings.general.Language;
+            FullIntro = switcher.FromScene == SceneSwitcher.EntryScene;
+            if (FullIntro) byCode.Clear();
             Load();
-            var all = pages.SelectMany(p => p.Courses).Where(c => !c.IsGaiden).ToList();
-            switcher.DanIndexMax = all.Count > 0 ? all.Max(c => c.Course.DanIndex) : -1;
-            // Back from a course: its page and chip again.
-            int startPage = switcher.SelectedDan != null ? pages.FindIndex(p => p.Courses.Any(c => Same(c, switcher.SelectedDan))) : -1;
-            OpenPage(Math.Max(0, startPage), startPage < 0 ? 0 : pages[startPage].Courses.FindIndex(c => Same(c, switcher.SelectedDan)));
+            // Back from a course: its pack and chip again.
+            bool back = !FullIntro && switcher.SelectedDan != null;
+            OpenRibbon(back ? Shelf.Return(switcher.SelectedDanPack, switcher.SelectedDan) : 0);
+            touched = back;
             Bind();
             // YataiDON DanSelectScreen draws the player's Don at song select's 1P spot.
             if (view.nameplate != null)
                 Chara.DonStage.Place(view.nameplate, "Don", Chara.DonStage.SongSelect1P, switcher.Lead.Index(), false, Chara.DonAnim.Normal);
             switcher.SceneChanging += OnSceneChanging;
-            FullIntro = switcher.FromScene == SceneSwitcher.EntryScene;
             if (intro != null) intro.Show(DanIntroView.Frame(FullIntro, 0));
             Show(Now);
         }
@@ -147,6 +156,7 @@ namespace OurTaiko
         void OnDestroy()
         {
             if (switcher != null) switcher.SceneChanging -= OnSceneChanging;
+            CancelLookup();
         }
 
         void OnSceneChanging(string scene)
@@ -155,55 +165,55 @@ namespace OurTaiko
             bgm.StopAudio(); voice.StopAudio();
         }
 
-        static bool Same(DanCourseEntry a, DanCourseEntry b) => a.Course.Id == b.Course.Id && a.Path == b.Path;
-
-        /// <summary>
-        /// Reads every course and builds the pages:
-        /// the local courses (each library root in order) on the first page, then a page a pack.
-        /// </summary>
+        /// <summary>Reads every course and puts the packs on the shelf: the site's, and the local courses of every library root.</summary>
         void Load()
         {
             var library = LocalSongLibrary.EnsureInstance();
-            var local = library.Songs.Concat(library.Folders.SelectMany(f => f.AllSongs())).Distinct().ToList();
+            var songs = library.Songs.Concat(library.Folders.SelectMany(f => f.AllSongs())).Distinct().ToList();
             var online = Online.OnlineManager.EnsureInstance();
-            resolver = new DanCourseResolver(local, online.SourceSong);
-            pages.Clear();
-            pages.AddRange(DanSelectPages.Build(DanCourseLoader.LoadLocal(library.Roots, resolver),
-                DanCourseLoader.LoadPacks(online.Client?.DanPacks, resolver), language, DanText.LocalPageTitle, DanText.GaidenTitle));
-            foreach (var entry in pages.SelectMany(p => p.Courses))
+            resolver = new DanCourseResolver(songs, online.SourceSong);
+            shownPacks = online.Client?.DanPacks;
+            var local = new DanPack { Id = DanPack.LocalId };
+            local.Titles[""] = DanText.LocalPackTitle;
+            local.Courses.AddRange(DanCourseLoader.LoadLocal(library.Roots, resolver));
+            Shelf = new DanPackShelf(DanCourseLoader.LoadPacks(shownPacks, resolver), local, DanText.MoreTitle, byCode);
+            foreach (var entry in Shelf.Packs.SelectMany(p => p.Courses))
             {
                 if (entry.Error != null) Log.Warn("Dan", $"Dan course {entry.Path}: {entry.Error}");
                 foreach (string warning in entry.Course.Warnings) Log.Warn("Dan", $"Dan course {entry.Path}: {warning}");
             }
         }
 
-        /// <summary>Shows a page with its chip at `selected` under the cursor.</summary>
-        void OpenPage(int index, int selected)
+        /// <summary>
+        /// The site's packs can arrive, or change, while the screen is up (the song lists are read again
+        /// when an account signs in). They are put on the shelf once their songs are in as well: the
+        /// player stays on the course they are on, or, having done nothing yet, gets the newest formal pack.
+        /// </summary>
+        void TakeNewPacks()
         {
-            Page = Math.Max(0, Math.Min(pages.Count - 1, index));
-            courses = pages[Page].Courses;
-            Flow = new DanSelectFlow(courses.Count, i => courses[i].IsPlayable, Math.Max(0, selected));
-            ribbonFrom = ribbonTo = FirstShown(Flow.Selected, 0, courses.Count, RibbonChips);
-            ribbonMovedAt = double.NegativeInfinity; dropFrom = -1;
-            shownCourse = -1;
-            tabs?.Show(Page);
+            var online = Online.OnlineManager.EnsureInstance();
+            if (Flow.State != DanSelectFlow.Phase.Browsing || online.IsBusy || ReferenceEquals(online.Client?.DanPacks, shownPacks)) return;
+            string pack = Shelf.Current?.Id;
+            var selected = Courses[Flow.Selected];
+            Load();
+            OpenRibbon(touched ? Shelf.Return(pack, selected) : 0);
+            Board.Refresh(Shelf.Packs, Shelf.Current, language);
         }
 
-        /// <summary>The page to the left (-1) or right (+1); the pages do not wrap.</summary>
-        public bool SwitchPage(int delta)
+        /// <summary>Shows the open pack's ribbon with its chip at `selected` under the cursor.</summary>
+        void OpenRibbon(int selected)
         {
-            if (switcher.IsInputBlocked || HasLeft || !IntroDone || IsEnteringCode || Flow.State != DanSelectFlow.Phase.Browsing) return false;
-            int next = Page + delta;
-            if (next < 0 || next >= pages.Count || next == Page) return false;
-            Play(sfx, ka, true);
-            OpenPage(next, 0);
-            return true;
+            Flow = new DanSelectFlow(Courses.Count, i => Courses[i].IsPlayable, selected);
+            ribbonFrom = ribbonTo = FirstShown(Flow.Selected, 0, Courses.Count, RibbonChips);
+            ribbonMovedAt = double.NegativeInfinity; dropFrom = -1;
+            shownCourse = -1;
+            PackLabel?.Show(Shelf.Current, language);
         }
 
         /// <summary>
         /// Wires taps and swipes to the same actions as the drum, saves the cursor's and arrows'
-        /// heights, and builds the option panel, the best lines, the page tabs, the back button and the
-        /// code entry (last: its scrim lies over the others).
+        /// heights, and builds the option panel, the best lines, the pack label, the back button and the
+        /// pack list (last: it lies over the others).
         /// </summary>
         void Bind()
         {
@@ -231,16 +241,21 @@ namespace OurTaiko
             DanPlateText.StylePlate(view.horiName, DanPlateText.SelectPlateCenter);
             if (view.record != null) view.record.gameObject.SetActive(false);
             bestLines = new ExamBestLines(view);
-            tabs = new PageTabs(canvas, pages.Select(p => p.Title).ToList(), i => { if (i != Page) SwitchPage(i - Page); });
-            tabs.Show(Page);
+            PackLabel = new DanPackLabel(canvas, OpenBoard);
+            PackLabel.Show(Shelf.Current, language);
             BackButton = new DanBackButton(canvas, Back);
-            codeEntry = new CodeEntry(canvas, SubmitCode, CloseCodeEntry, () => fieldKeyFrame = Time.frameCount);
+            Board = new DanPackBoard(canvas)
+            {
+                Chosen = ChoosePack, CodeSent = SubmitCode, CodeLeft = CancelLookup,
+                Moved = () => Play(sfx, ka, true), Taken = () => Play(sfx, don, true), WentBack = () => Play(sfx, cancel, true),
+            };
         }
 
         void Update()
         {
             double now = Now;
             ShowIntro(now);
+            if (!HasLeft) TakeNewPacks();
             if (!switcher.IsInputBlocked && !HasLeft && IntroDone) HandleInput(now);
             Show(now);
         }
@@ -272,16 +287,8 @@ namespace OurTaiko
 
         void HandleInput(double now)
         {
-            if (IsEnteringCode)
-            {
-                // Typed letters also reach the drum keys; while the code is typed only Esc acts
-                // here (Enter arrives as the field's onSubmit), and the field eats the first Esc.
-                if (codeEntry.field.isFocused) return;
-                if (Time.frameCount == fieldKeyFrame) return;
-                if (Pressed(InputKey.Back)) CloseCodeEntry();
-                else if (Pressed(InputKey.LeftDon, InputKey.RightDon, InputKey.Confirm)) SubmitCode(codeEntry.field.text);
-                return;
-            }
+            // The press that opens or closes the list is read once, by whichever is up as the frame begins.
+            if (Board.IsOpen) { Board.ReadKeys(); return; }
             if (Flow.State == DanSelectFlow.Phase.Options)
             {
                 if (Options == null || Options.IsConfirmed) return;
@@ -297,20 +304,19 @@ namespace OurTaiko
             if (Pressed(InputKey.LeftDon, InputKey.RightDon, InputKey.Confirm)) Don();
             else if (Pressed(InputKey.LeftKa, InputKey.MenuLeft)) Ka(-1);
             else if (Pressed(InputKey.RightKa, InputKey.MenuRight)) Ka(1);
-            else if (Pressed(InputKey.MenuUp)) SwitchPage(-1);
-            else if (Pressed(InputKey.MenuDown)) SwitchPage(1);
+            else if (Pressed(InputKey.MenuUp, InputKey.MenuDown)) OpenBoard();
         }
 
         static bool Pressed(params InputKey[] keys) => keys.Any(InputManager.PlayerKeyDown);
 
-        /// <summary>A drum face hit: the confirmation opens on a playable course, or decides there.</summary>
+        /// <summary>A drum face hit: the confirmation opens on a playable course, or decides there; on 「更多」 the pack list opens.</summary>
         public void Don()
         {
-            if (switcher.IsInputBlocked || HasLeft || !IntroDone) return;
+            if (switcher.IsInputBlocked || HasLeft || !IntroDone || Board.IsOpen) return;
             double now = Now;
             if (Flow.State == DanSelectFlow.Phase.Browsing)
             {
-                if (courses.Count > 0 && courses[Flow.Selected].IsGaiden) { Play(sfx, don, true); OpenCodeEntry(); return; }
+                if (Courses[Flow.Selected].IsMore) { OpenBoard(); return; }
                 if (!Flow.Open(now)) { Play(sfx, cancel, true); return; }
                 // As for a song: a course starts from the player's default options.
                 PlayerDefaults.ResetOptions();
@@ -331,7 +337,7 @@ namespace OurTaiko
                     break;
                 case DanSelectFlow.Choice.Yes:
                     Play(sfx, don, true);
-                    Begin(courses[Flow.Selected]);
+                    Begin(Courses[Flow.Selected]);
                     break;
                 default:
                     Play(sfx, cancel, true);
@@ -342,28 +348,28 @@ namespace OurTaiko
         /// <summary>A rim hit: the ribbon moves (wrapping), or the confirmation's cursor does.</summary>
         public void Ka(int delta)
         {
-            if (switcher.IsInputBlocked || HasLeft || !IntroDone) return;
+            if (switcher.IsInputBlocked || HasLeft || !IntroDone || Board.IsOpen) return;
             double now = Now;
             if (Flow.State == DanSelectFlow.Phase.Browsing)
             {
                 double at = Ribbon(now);
                 int before = Flow.Selected;
                 if (!Flow.Move(delta, now)) return;
+                touched = true;
                 Play(sfx, ka, true);
-                ribbonFrom = at; ribbonTo = FirstShown(Flow.Selected, (int)ribbonTo, courses.Count, RibbonChips);
+                ribbonFrom = at; ribbonTo = FirstShown(Flow.Selected, (int)ribbonTo, Courses.Count, RibbonChips);
                 ribbonMovedAt = now; dropFrom = before;
             }
             else if (Flow.MoveChoice(delta, now)) Play(sfx, ka, true);
         }
 
         /// <summary>
-        /// Back (the key or the back button): closes the code entry, the option panel or the
+        /// Back (the key or the back button): closes the option panel or the
         /// confirmation, else leaves for Entry.
         /// </summary>
         public void Back()
         {
-            if (switcher.IsInputBlocked || HasLeft || !IntroDone) return;
-            if (IsEnteringCode) { CloseCodeEntry(); return; }
+            if (switcher.IsInputBlocked || HasLeft || !IntroDone || Board.IsOpen) return;
             if (Flow.State == DanSelectFlow.Phase.Options) { CloseOptions(); return; }
             if (!Flow.Back()) return;
             Play(sfx, cancel, true);
@@ -428,48 +434,59 @@ namespace OurTaiko
         void Begin(DanCourseEntry entry)
         {
             switcher.SelectedDan = entry;
+            switcher.SelectedDanPack = Shelf.Current?.Id;
+            switcher.DanIndexMax = Shelf.DanIndexMax;
             if (!Application.CanStreamedLevelBeLoaded(SceneSwitcher.DanPlayScene))
             {
                 Log.Warn("Dan", "DanPlayScene is not in the build.");
-                Flow = new DanSelectFlow(courses.Count, i => courses[i].IsPlayable, Flow.Selected);
+                Flow = new DanSelectFlow(Courses.Count, i => Courses[i].IsPlayable, Flow.Selected);
                 return;
             }
             if (switcher.PlayDan(entry)) HasLeft = true;
-            else Flow = new DanSelectFlow(courses.Count, i => courses[i].IsPlayable, Flow.Selected);
+            else Flow = new DanSelectFlow(Courses.Count, i => Courses[i].IsPlayable, Flow.Selected);
         }
 
-        // ---------------------------------------------------------------- 外伝: a course by its code
+        // ---------------------------------------------------------------- the pack list, and a course by its code
 
-        void OpenCodeEntry()
+        /// <summary>The pack list over the ribbon: a don on 「更多」, or a tap on the pack's name.</summary>
+        public void OpenBoard()
         {
-            codeEntry.Open(pages[Page].Title);
+            if (switcher.IsInputBlocked || HasLeft || !IntroDone || Board.IsOpen || Flow.State != DanSelectFlow.Phase.Browsing) return;
+            touched = true;
+            Play(sfx, don, true);
+            Board.Open(Shelf.Packs, Shelf.Current, language);
         }
 
-        void CloseCodeEntry()
+        void ChoosePack(DanPack pack)
         {
-            if (!IsEnteringCode) return;
-            Play(sfx, cancel, true);
-            codeEntry.Close();
-            fieldKeyFrame = Time.frameCount;
+            Shelf.Open(pack);
+            OpenRibbon(0);
         }
 
         /// <summary>Asks the site for the course; the answer is taken in Update (PollLookup).</summary>
-        public void SubmitCode(string typed)
+        void SubmitCode(string typed)
         {
-            if (!IsEnteringCode || lookup != null) return;
-            string code = DanSelectPages.CleanCode(typed);
-            if (code == null) { codeEntry.Say(L10n.Get("Dan", "code.invalid")); return; }
+            if (lookup != null) return;
+            string code = DanPackShelf.CleanCode(typed);
+            if (code == null) { Board.Say(L10n.Get("Dan", "code.invalid")); return; }
             var client = Online.OnlineManager.EnsureInstance().Client;
-            if (client == null || !client.Endpoints.Any(e => e.IsConnected && e.Config.site.Length > 0)) { codeEntry.Say(L10n.Get("Dan", "code.notConnected")); return; }
+            if (client == null || !client.Endpoints.Any(e => e.IsConnected)) { Board.Say(L10n.Get("Dan", "code.notConnected")); return; }
             Play(sfx, don, true);
-            codeEntry.Say(L10n.Get("Dan", "code.searching"));
-            codeEntry.field.interactable = false;
+            Board.Wait(L10n.Get("Dan", "code.searching"));
             lookupCode = code;
-            lookup = client.DanByCodeAsync(code);
+            lookupCancel = new CancellationTokenSource();
+            lookup = client.DanByCodeAsync(code, lookupCancel.Token);
+        }
+
+        void CancelLookup()
+        {
+            lookupCancel?.Cancel();
+            lookupCancel = null;
+            lookup = null;
         }
 
         /// <summary>
-        /// Takes the code lookup's answer once it is in: the course joins the page and is selected, or
+        /// Takes the code lookup's answer once it is in: the course joins the ribbon and is selected, or
         /// the code entry says why not (404: no course has that code).
         /// </summary>
         void PollLookup()
@@ -477,26 +494,13 @@ namespace OurTaiko
             if (lookup == null || !lookup.IsCompleted) return;
             var task = lookup;
             lookup = null;
-            if (codeEntry != null) codeEntry.field.interactable = true;
-            if (!IsEnteringCode) return;
-            if (task.IsFaulted || task.IsCanceled)
-            {
-                var error = task.Exception?.InnerExceptions.FirstOrDefault();
-                codeEntry.Say(error is Online.HttpStatusException { Status: 404 } ? L10n.Format("Dan", "code.notFound", lookupCode) : L10n.Format("Dan", "code.failed", error?.Message ?? "?"));
-                return;
-            }
             DanCourseEntry entry;
-            try { entry = DanCourseLoader.LoadCode(task.Result, lookupCode, resolver); }
-            catch (FormatException error)
-            {
-                codeEntry.Say(L10n.Format("Dan", "code.failed", error.Message));
-                return;
-            }
-            int index = DanSelectPages.Insert(pages[Page], entry);
-            codeEntry.Close();
-            fieldKeyFrame = Time.frameCount;
+            try { entry = DanCourseLoader.LoadCode(task.GetAwaiter().GetResult(), lookupCode, resolver); }
+            catch (Online.HttpStatusException error) when (error.Status == 404) { Board.Say(L10n.Format("Dan", "code.notFound", lookupCode)); return; }
+            catch (Exception error) { Board.Say(L10n.Format("Dan", "code.failed", error.Message)); return; }
+            Board.Close(false);
             Play(sfx, confirmBox, true);
-            OpenPage(Page, index);
+            OpenRibbon(Shelf.Insert(entry));
         }
 
         /// <summary>Plays a clip on a source: a one-shot over what it plays, or in place of it.</summary>
@@ -544,11 +548,9 @@ namespace OurTaiko
         {
             PollLookup();
             if (optionPanel.Draw(now)) { Options = null; Flow.OptionsClosed(); }
-            view.empty.gameObject.SetActive(courses.Count == 0);
-            view.board.gameObject.SetActive(courses.Count > 0);
+            Board.Draw();
             ShowRibbon(now);
-            if (courses.Count == 0) { view.confirm.gameObject.SetActive(false); return; }
-            if (shownCourse != Flow.Selected) { shownCourse = Flow.Selected; boardShownAt = now; ShowCourse(courses[shownCourse]); }
+            if (shownCourse != Flow.Selected) { shownCourse = Flow.Selected; boardShownAt = now; ShowCourse(Courses[shownCourse]); }
             ShowBoard(now - boardShownAt);
             ShowConfirm(now);
         }
@@ -560,7 +562,7 @@ namespace OurTaiko
         void ShowRibbon(double now)
         {
             if (chipCourse.Length != view.chips.Length) chipCourse = new int[view.chips.Length];
-            int n = courses.Count, used = 0;
+            int n = Courses.Count, used = 0;
             double first = Ribbon(now);
             for (int i = 0; i < n && used < view.chips.Length; i++)
             {
@@ -573,18 +575,13 @@ namespace OurTaiko
                 chip.root.gameObject.SetActive(true);
                 chip.root.anchoredPosition = new Vector2(x, -Drop(i, now));
                 chip.root.localScale = new Vector3(ChipScale, ChipScale, 1);
-                var entry = courses[i];
+                var entry = Courses[i];
                 chip.folder.sprite = view.folders[Mathf.Clamp(entry.Course.Color, 0, view.folders.Length - 1)];
                 chip.folder.color = entry.IsPlayable ? Color.white : new Color(0.45f, 0.45f, 0.45f, 1);
                 DanPlateText.Write(chip.name, ChipLabel(entry), DanPlateText.ChipLinePitch);
             }
             for (int i = used; i < view.chips.Length; i++) { view.chips[i].root.gameObject.SetActive(false); chipCourse[i] = -1; }
 
-            bool any = n > 0;
-            view.cursor.gameObject.SetActive(any);
-            view.arrowLeft.gameObject.SetActive(any);
-            view.arrowRight.gameObject.SetActive(any);
-            if (!any) return;
             float cx = ChipX(Flow.Selected, first), drop = Drop(Flow.Selected, now);
             // The cursor lies on the selected chip, scaled and dropped with it.
             view.cursor.rectTransform.localScale = new Vector3(ChipScale, ChipScale, 1);
@@ -616,12 +613,12 @@ namespace OurTaiko
         }
 
         /// <summary>
-        /// What a chip says: 外伝, the rank a server's course awards (五級 .. 達人, two characters), else
+        /// What a chip says: 「更多」, the rank a server's course awards (五級 .. 達人, two characters), else
         /// the course's own name (a local or unranked course). The plate carries the full name.
         /// </summary>
         public string ChipLabel(DanCourseEntry entry)
         {
-            if (entry.IsGaiden) return DanText.GaidenTitle;
+            if (entry.IsMore) return DanText.MoreTitle;
             int rank = entry.Course.DanIndex;
             return rank >= 0 ? DanText.RankName(rank) : entry.Course.Title(language);
         }
@@ -651,20 +648,20 @@ namespace OurTaiko
 
         /// <summary>
         /// Fills the board for a course: its plate, its song rows, then its exams with the recorded
-        /// bests, or the reason it cannot be played. The 外伝 entry shows only its hint.
+        /// bests, or the reason it cannot be played. 「更多」 shows only what it is for.
         /// </summary>
         void ShowCourse(DanCourseEntry entry)
         {
             var course = entry.Course;
             view.frame.sprite = view.frames[Mathf.Clamp(course.Color, 0, view.frames.Length - 1)];
             DanPlateText.Write(view.horiName, course.Title(language), DanPlateText.PlateLinePitch);
-            if (entry.IsGaiden)
+            if (entry.IsMore)
             {
-                // The 外伝 plate: no songs or exams, the hint where the course list would be.
+                // No songs or exams: the hint where the course list would be.
                 foreach (var row in view.songs) row.root.gameObject.SetActive(false);
                 view.exams.gameObject.SetActive(false);
                 view.error.gameObject.SetActive(true);
-                view.error.text = L10n.Get("Dan", "select.gaidenHint");
+                view.error.text = L10n.Get("Dan", Shelf.Packs.Count > 0 ? "select.moreHint" : "select.empty");
                 return;
             }
             for (int i = 0; i < view.songs.Length; i++)

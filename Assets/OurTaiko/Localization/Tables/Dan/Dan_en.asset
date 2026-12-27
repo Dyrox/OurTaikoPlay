@@ -18,40 +18,24 @@ MonoBehaviour:
   m_Metadata:
     m_Items: []
   m_TableData:
-  - m_Id: 321904640
-    m_Localized: Local
-    m_Metadata:
-      m_Items: []
-  - m_Id: 326098944
-    m_Localized: Gaiden
-    m_Metadata:
-      m_Items: []
-  - m_Id: 326098945
-    m_Localized: 'Enter a dan code to take on a course that is not listed.
-
-      Hit Don to enter a code'
-    m_Metadata:
-      m_Items: []
   - m_Id: 326098946
     m_Localized: Best
     m_Metadata:
       m_Items: []
   - m_Id: 326098947
-    m_Localized: 'No dan courses
+    m_Localized: 'No dan packs yet
 
-      Put .otdan.json files in Dan/ in a song folder'
+      Connect to the server, or put .otdan.json files in Dan/ in a song folder.
+
+      Hit Don to enter a dan code'
     m_Metadata:
       m_Items: []
   - m_Id: 326098948
     m_Localized: Enter Dan Code
     m_Metadata:
       m_Items: []
-  - m_Id: 326098949
-    m_Localized: Enter {0} Dan Code
-    m_Metadata:
-      m_Items: []
   - m_Id: 326098950
-    m_Localized: 'Enter: confirm   Esc: back'
+    m_Localized: 'Enter: confirm      Esc: back'
     m_Metadata:
       m_Items: []
   - m_Id: 326098951
@@ -250,6 +234,48 @@ MonoBehaviour:
       m_Items: []
   - m_Id: 326098999
     m_Localized: "\u9054\u4EBA"
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951742226432
+    m_Localized: More
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809344
+    m_Localized: 'Choose another dan pack or enter a dan code.
+
+      Hit Don to open the list'
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809345
+    m_Localized: Local
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809346
+    m_Localized: Dan Pack
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809347
+    m_Localized: Dan Packs
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809348
+    m_Localized: '{0} dans'
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809349
+    m_Localized: Official
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809350
+    m_Localized: Current
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809351
+    m_Localized: No dan packs yet
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16608951754809352
+    m_Localized: 'Ka: move      Don: confirm'
     m_Metadata:
       m_Items: []
   references:

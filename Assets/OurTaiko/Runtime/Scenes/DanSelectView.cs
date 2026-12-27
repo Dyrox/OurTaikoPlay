@@ -79,9 +79,6 @@ namespace OurTaiko
         [Tooltip("exam_seg_label/0 (the course) and 1..3 (each song).")]
         public Sprite[] segmentLabels;
 
-        [Header("Empty")]
-        public TextMeshProUGUI empty;
-
         [Header("Confirmation")]
         public CanvasGroup confirm;
         public Image yesHighlight, noHighlight, yesOutline, noOutline, optionHighlight;
