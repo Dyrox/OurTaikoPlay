@@ -43,6 +43,9 @@ namespace OurTaiko.Online
         readonly Dictionary<string, JToken> personalPlaylists = new Dictionary<string, JToken>();
         readonly Dictionary<string, List<OnlinePlaylist>> personalLists = new Dictionary<string, List<OnlinePlaylist>>();
         JArray danPacks;
+        /// <summary>The request for the packs under way, and whether the last one failed.</summary>
+        Task danPacksRequest;
+        bool danPacksFailed;
         /// <summary>What each uploaded 段位 attempt (by its queue key) got back: OurTaikoProfile's reply, or why it has none.</summary>
         readonly Dictionary<string, DanAward> danAwards = new Dictionary<string, DanAward>();
         string status = "";
@@ -82,10 +85,22 @@ namespace OurTaiko.Online
         }
 
         /// <summary>
-        /// The site's 段位 packs, as GET /api/v2/game/dans last listed them (LoadSiteAsync); null until
+        /// The site's 段位 packs, as GET /api/v2/game/dans last listed them (LoadDanPacksAsync); null until
         /// it has. DanCourseLoader.LoadPacks reads them.
         /// </summary>
         public JArray DanPacks { get { lock (sync) return danPacks; } }
+
+        /// <summary>Whether there are packs (Loaded, also while they are read again), or why not; None: nobody has asked for them.</summary>
+        public enum DanPacksState { None, Loading, Failed, Loaded }
+
+        public DanPacksState DanPacksNow
+        {
+            get
+            {
+                lock (sync) return danPacks != null ? DanPacksState.Loaded : danPacksRequest != null ? DanPacksState.Loading
+                    : danPacksFailed ? DanPacksState.Failed : DanPacksState.None;
+            }
+        }
 
         public IReadOnlyList<OnlineEndpoint> Endpoints { get { lock (sync) return endpoints.ToArray(); } }
 
@@ -154,7 +169,8 @@ namespace OurTaiko.Online
             uploads = null;
             lock (sync)
             {
-                endpoints.Clear(); charts.Clear(); categoryLists.Clear(); playlistLists.Clear(); danPacks = null;
+                endpoints.Clear(); charts.Clear(); categoryLists.Clear(); playlistLists.Clear();
+                danPacks = null; danPacksRequest = null; danPacksFailed = false;
                 personalPlaylists.Clear(); personalLists.Clear();
                 retryAt = DateTime.MinValue;
             }
@@ -189,8 +205,10 @@ namespace OurTaiko.Online
                     personalPlaylists.Remove(e.Id); personalLists.Remove(e.Id);
                 }
                 endpoints.RemoveAll(match);
+                // A request through a server that is gone is no longer waited for (ReadDanPacksAsync).
+                danPacksRequest = null;
                 // The packs are the site's: they go with its last source.
-                if (!endpoints.Exists(e => e.Config.site.Length > 0)) danPacks = null;
+                if (!endpoints.Exists(e => e.Config.site.Length > 0)) { danPacks = null; danPacksFailed = false; }
             }
             Interlocked.Increment(ref revision);
         }
@@ -243,10 +261,10 @@ namespace OurTaiko.Online
         }
 
         /// <summary>
-        /// Loads the song lists of every endpoint of a site in one request, then the site's 段位 packs;
+        /// Loads the song lists of every endpoint of a site in one request;
         /// accounts and scores are untouched. The request failing fails them all and keeps what
         /// each had; otherwise each endpoint's own failure is reported in the result (null: loaded).
-        /// Packs that cannot be read keep the ones loaded before, and fail nothing.
+        /// The site's 段位 packs are then asked for as well, without being waited for (LoadDanPacksAsync).
         /// </summary>
         public async Task<Exception[]> LoadSiteAsync(IReadOnlyList<OnlineEndpoint> site, CancellationToken cancel = default)
         {
@@ -283,9 +301,9 @@ namespace OurTaiko.Online
                         failures[i] = error;
                     }
                 }
-                await LoadDanPacksAsync(site[0], cancel);
             }
             finally { foreach (var e in held) e.Transport.Release(); }
+            _ = LoadDanPacksAsync();
             Update();
             return failures;
         }
@@ -535,24 +553,44 @@ namespace OurTaiko.Online
         }
 
         /// <summary>
-        /// The site's 段位 packs (GET /api/v2/game/dans), with the caller holding the endpoint's transport;
-        /// a failure keeps the ones loaded before.
+        /// Asks the site for its 段位 packs in the background (GET /api/v2/game/dans); while that is under
+        /// way, another call waits for the same request. Nothing else waits: the endpoint's transport is not
+        /// taken. A failure throws nothing and keeps the packs there were (DanPacksNow). Does nothing while
+        /// no source of the site is connected.
         /// </summary>
-        async Task LoadDanPacksAsync(OnlineEndpoint e, CancellationToken cancel)
+        public Task LoadDanPacksAsync()
         {
-            try
+            lock (sync)
             {
-                var reply = Json.Parse(await e.SiteRequestAsync(DansRoute, cancel));
-                if (Json.Number(reply, "danVersion") != 2 || !(reply["packs"] is JArray packs)) throw new OnlineException("API_DANS_INVALID");
-                lock (sync) danPacks = packs;
-                Interlocked.Increment(ref revision);
-            }
-            catch (Exception error)
-            {
-                Log.Warn("Online", "段位 packs unavailable: " + error.Message);
-                SetStatus(e.Config.DisplayName + ": 段位 packs unavailable (" + error.Message + ")");
+                if (danPacksRequest != null) return danPacksRequest;
+                var e = ConnectedSource();
+                if (e == null) return Task.CompletedTask;
+                return danPacksRequest = Task.Run(() => ReadDanPacksAsync(e));
             }
         }
+
+        async Task ReadDanPacksAsync(OnlineEndpoint e)
+        {
+            JArray packs = null;
+            try
+            {
+                var reply = Json.Parse(await e.SiteRequestAsync(DansRoute));
+                if (Json.Number(reply, "danVersion") != 2) throw new OnlineException("API_DANS_INVALID");
+                packs = reply["packs"] as JArray ?? throw new OnlineException("API_DANS_INVALID");
+            }
+            catch (Exception error) { Log.Warn("Online", "段位 packs unavailable: " + error.Message); }
+            lock (sync)
+            {
+                // The server was dropped meanwhile, and its packs with it.
+                if (!endpoints.Contains(e)) return;
+                danPacksRequest = null;
+                danPacksFailed = packs == null;
+                danPacks = packs ?? danPacks;
+            }
+        }
+
+        /// <summary>A source of the site that is connected, to ask the site through; null when none is.</summary>
+        OnlineEndpoint ConnectedSource() { lock (sync) return endpoints.Find(e => e.IsConnected && e.Config.site.Length > 0); }
 
         /// <summary>The site's own 段位 routes: its packs (a course's code follows it), and where attempts go.</summary>
         const string DansRoute = "/api/v2/game/dans", DanResultsRoute = "/api/v2/game/dan-results";
@@ -564,8 +602,7 @@ namespace OurTaiko.Online
         /// </summary>
         public async Task<JObject> DanByCodeAsync(string code, CancellationToken cancel = default)
         {
-            OnlineEndpoint e;
-            lock (sync) e = endpoints.Find(x => x.IsConnected && x.Config.site.Length > 0);
+            var e = ConnectedSource();
             if (e == null) throw new OnlineException("SERVER_NOT_CONNECTED");
             return Json.Parse(await e.SiteRequestAsync(DansRoute + "/" + Uri.EscapeDataString(code), cancel));
         }

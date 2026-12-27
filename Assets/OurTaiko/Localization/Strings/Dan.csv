@@ -3,6 +3,9 @@ select.more,More,もっと,更多,"Dan-i Dojo select: the plaque that ends the r
 select.moreHint,Choose another dan pack or enter a dan code.\nHit Don to open the list.,ほかの段位パックを選んだり、\n段位コードを入力したりできます。\nドンで一覧を開きます。,可以选择其他段位包，或输入段位代码。\n敲击咚打开列表。,Dan-i Dojo select: shown on the More plate instead of songs
 select.best,Best,自己ベスト,个人最佳,Dan-i Dojo select: small label under each exam condition before the player's best value
 select.empty,"No dan packs yet.\nConnect to the server, or put .otdan.json files in Dan/ in a song folder.\nHit Don to enter a dan code.",段位パックがありません。\nサーバーに接続するか、曲フォルダの Dan/ に .otdan.json を置いてください。\nドンで段位コードを入力できます。,还没有段位包。\n请连接服务器，或把 .otdan.json 放进歌曲文件夹的 Dan/ 中。\n敲击咚可以输入段位代码。,Dan-i Dojo select: shown on the More plate instead of select.moreHint when there is no pack at all
+select.none,No dan packs yet.\nHit Don to enter a dan code.,段位パックがありません。\nドンで段位コードを入力できます。,还没有段位包。\n敲击咚可以输入段位代码。,Dan-i Dojo select: shown on the More plate when the server has no pack and there are no local courses
+select.loading,Loading the dan packs…\nHit Don to open the list.,段位パックを読み込んでいます…\nドンで一覧を開きます。,正在读取段位包…\n敲击咚打开列表。,Dan-i Dojo select: shown on the More plate while the server's packs are on their way
+select.failed,Could not load the dan packs.\nHit Don to try again.,段位パックを読み込めませんでした。\nドンでもう一度読み込みます。,段位包读取失败。\n敲击咚重试。,Dan-i Dojo select: shown on the More plate when the server's packs could not be read; Don opens the list and asks for them again
 pack.local,Local,ローカル,本地,Dan-i Dojo select: name of the pack of local courses
 pack.caption,Dan Pack,段位パック,段位包,Dan-i Dojo select: small caption over the open pack's name in the corner; a tap opens the list
 pack.title,Dan Packs,段位パックを選ぶ,选择段位包,Dan pack list: title
@@ -10,6 +13,8 @@ pack.count,{0} dans,{0} 個の段位,{0} 个段位,Dan pack list: under a pack's
 pack.formal,Official,公式,正式,Dan pack list: tag of a formal pack (passing its courses earns the badge)
 pack.current,Current,表示中,当前,Dan pack list: tag of the pack that is on the ribbon
 pack.none,No dan packs yet,段位パックがありません,还没有段位包,Dan pack list: shown when there is no pack at all
+pack.loading,Loading the dan packs…,段位パックを読み込んでいます…,正在读取段位包…,Dan pack list: beside the title (or in place of the list) while the server's packs are on their way
+pack.failed,Could not load the dan packs. Reopen to retry.,読み込めませんでした。開き直すと再試行します,段位包读取失败，重新打开可重试,Dan pack list: beside the title (or in place of the list) when the server's packs could not be read
 pack.keys,Ka: move      Don: confirm,カッ：えらぶ      ドン：けってい,咔：切换      咚：确认,Dan pack list: footer
 code.title,Enter Dan Code,段位コードを入力,输入段位代码,Dan pack list: button that opens the code entry; and the entry's title
 code.hint,Enter: confirm      Esc: back,Enter：けってい      Esc：もどる,Enter：确认      Esc：返回,Dan code entry: footer (key names stay)

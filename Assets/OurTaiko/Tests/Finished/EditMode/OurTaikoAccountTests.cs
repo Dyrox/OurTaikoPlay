@@ -688,7 +688,31 @@ namespace OurTaiko.Tests
             Assert.That(Assert.Catch<OnlineException>(() => Run(() => client.DanByCodeAsync("AB12CD"))).Message, Is.EqualTo("SERVER_NOT_CONNECTED"));
             fixture.DanPacks = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"p\",\"dans\":[{\"id\":\"7\",\"code\":\"AB12CD\"}]}]");
             fixture.UnlistedDans = Newtonsoft.Json.Linq.JArray.Parse("[{\"id\":\"8\",\"code\":\"ZZZZZZ\"}]");
-            var site = Site();
+            const string route = "GET /api/v2/game/dans";
+            int Asked() => fixture.Requests.Count(r => r == route);
+
+            // A site that keeps the packs waiting holds up neither the song lists nor what else is asked of it.
+            using var answer = new System.Threading.ManualResetEventSlim();
+            fixture.CustomRequest = context =>
+            {
+                if (context.Request.Url.AbsolutePath == "/api/v2/game/dans") answer.Wait(TimeSpan.FromSeconds(30));
+                return false;
+            };
+            fixture.Fail["/api/v2/game/dans"] = 500;
+            var load = Task.Run(() => Site());
+            Assert.That(load.Wait(TimeSpan.FromSeconds(5)), Is.True, "The song lists waited for the packs.");
+            var site = load.Result;
+            Assert.That(Task.Run(() => client.LoadCatalogAsync(site[0])).Wait(TimeSpan.FromSeconds(5)), Is.True, "The packs' request holds the transport.");
+            Assert.That(client.DanPacksNow, Is.EqualTo(OnlineClient.DanPacksState.Loading));
+            var again = client.LoadDanPacksAsync();
+            answer.Set();
+            Run(() => again);
+            Assert.That(Asked(), Is.EqualTo(1), "Asked twice, sent once.");
+            Assert.That((client.DanPacks, client.DanPacksNow), Is.EqualTo(((Newtonsoft.Json.Linq.JArray)null, OnlineClient.DanPacksState.Failed)));
+
+            // Failed once, they can be asked for by themselves.
+            fixture.Fail.TryRemove("/api/v2/game/dans", out _);
+            Run(() => client.LoadDanPacksAsync());
             Assert.That((string)client.DanPacks.Single()["id"], Is.EqualTo("p"));
             Assert.That((string)Run(() => client.DanByCodeAsync("ZZZZZZ"))["id"], Is.EqualTo("8"), "In a pack or not.");
             Assert.That(Assert.Catch<HttpStatusException>(() => Run(() => client.DanByCodeAsync("NOSUCH"))).Status, Is.EqualTo(404));
@@ -698,7 +722,9 @@ namespace OurTaiko.Tests
             fixture.Charts.Add(new OnlineFixture.Chart { Tja = chart.Tja, Audio = chart.Audio });
             Assert.That(Run(() => client.LoadSiteAsync(site)), Is.All.Null);
             Assert.That(site.Select(e => e.ChartCount), Is.All.EqualTo(2));
+            Run(() => client.LoadDanPacksAsync());
             Assert.That((string)client.DanPacks.Single()["id"], Is.EqualTo("p"));
+            Assert.That(client.DanPacksNow, Is.EqualTo(OnlineClient.DanPacksState.Loaded));
         }
 
         [Test]

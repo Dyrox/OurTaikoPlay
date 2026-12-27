@@ -25,7 +25,7 @@ namespace OurTaiko
         public enum Page { Closed, Packs, Code }
 
         const float Width = 1000, Pad = 56, Inner = Width - Pad * 2, ListTop = 136, RowHeight = 96, RowGap = 12, RowCorner = 18,
-            ButtonHeight = 76, ButtonGap = 24, FooterHeight = 196, FadeSeconds = 0.16f, ScrollSeconds = 0.12f;
+            ButtonHeight = 76, ButtonGap = 24, FooterHeight = 196, AsideWidth = 480, FadeSeconds = 0.16f, ScrollSeconds = 0.12f;
         /// <summary>The list's height, in rows: it grows with the packs to MaxRows and scrolls beyond; the code entry needs MinRows.</summary>
         const int MinRows = 2, MaxRows = 5;
 
@@ -54,7 +54,7 @@ namespace OurTaiko
         readonly RectTransform plate, list, codePage;
         readonly ScrollRect scroll;
         readonly Image thumb;
-        readonly TextMeshProUGUI keys, none;
+        readonly TextMeshProUGUI keys, none, aside;
         readonly Choice[] buttons;
         readonly List<Choice> rows = new List<Choice>();
         IReadOnlyList<DanPack> packs = Array.Empty<DanPack>();
@@ -62,6 +62,7 @@ namespace OurTaiko
         /// <summary>The last frame whose keys are not the board's: the one it opened in, or one the field took.</summary>
         int quietFrame = -1, openedFrame = -1;
         bool refocus;
+        string note = "";
 
         public Page Current { get; private set; }
         public bool IsOpen => Current != Page.Closed;
@@ -104,6 +105,7 @@ namespace OurTaiko
             scroll.scrollSensitivity = 40;
             thumb = SettingsShapes.Box("Thumb", plate, GlassPalette.Rim, 3);
             none = Label("None", plate, 30, GlassPalette.Muted, Pad, ListTop + 72, Inner, TextAlignmentOptions.Center);
+            aside = Label("Aside", plate, 24, GlassPalette.Muted, Pad + Inner - AsideWidth, 58, AsideWidth, TextAlignmentOptions.Right);
 
             codePage = SkinUi.Rect("CodePage", plate);
             codePage.sizeDelta = new Vector2(Inner, 0);
@@ -138,6 +140,21 @@ namespace OurTaiko
             Show();
             Reveal(0);
             glass.Capture();
+        }
+
+        /// <summary>
+        /// What there is to say of the list itself (that more packs are on their way, or could not be
+        /// had): beside the title, or in the list's place when it is empty. Empty: nothing.
+        /// </summary>
+        public string Note
+        {
+            get => note;
+            set
+            {
+                if (note == value) return;
+                note = value;
+                if (IsOpen) Show();
+            }
         }
 
         /// <summary>The packs have changed while the board is up: the cursor stays on its pack or button.</summary>
@@ -188,7 +205,10 @@ namespace OurTaiko
             codePage.gameObject.SetActive(code);
             none.gameObject.SetActive(!code && packs.Count == 0);
             title.text = Words(code ? "code.title" : "pack.title");
-            none.text = Words("pack.none");
+            none.text = note.Length > 0 ? note : Words("pack.none");
+            aside.gameObject.SetActive(!code && packs.Count > 0);
+            aside.text = note;
+            aside.Squeeze(AsideWidth);
             keys.text = Words(code ? "code.hint" : "pack.keys");
             buttons[0].Name.text = code ? L10n.Get("Common", "ok") : Words("code.title");
             buttons[1].Name.text = L10n.Get("Menu", "search.back");
@@ -460,6 +480,7 @@ namespace OurTaiko
             label.alignment = alignment;
             // Squeezed, it keeps the edge it is aligned to.
             if (alignment == TextAlignmentOptions.Left) label.rectTransform.pivot = new Vector2(0, 0.5f);
+            else if (alignment == TextAlignmentOptions.Right) label.rectTransform.pivot = new Vector2(1, 0.5f);
             label.rectTransform.sizeDelta = new Vector2(width, size * LineHeight);
             label.rectTransform.TopLeft(x, y);
             return label;

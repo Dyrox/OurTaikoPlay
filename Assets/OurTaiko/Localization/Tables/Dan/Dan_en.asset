@@ -278,6 +278,30 @@ MonoBehaviour:
     m_Localized: 'Ka: move      Don: confirm'
     m_Metadata:
       m_Items: []
+  - m_Id: 16620095890513920
+    m_Localized: 'No dan packs yet.
+
+      Hit Don to enter a dan code.'
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291136
+    m_Localized: "Loading the dan packs\u2026\nHit Don to open the list."
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291137
+    m_Localized: 'Could not load the dan packs.
+
+      Hit Don to try again.'
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291138
+    m_Localized: "Loading the dan packs\u2026"
+    m_Metadata:
+      m_Items: []
+  - m_Id: 16620095907291139
+    m_Localized: Could not load the dan packs. Reopen to retry.
+    m_Metadata:
+      m_Items: []
   references:
     version: 2
     RefIds: []

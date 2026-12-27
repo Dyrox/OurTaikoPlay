@@ -158,31 +158,9 @@ namespace OurTaiko.Tests
         [UnityTest]
         public IEnumerator MoreOpensThePlateWhereAPackOrACodeIsChosen()
         {
-            fixture = new OnlineFixture { SiteSources = new[] { "fanmade", "official" } };
-            var chart = new OnlineFixture.Chart { Title = "Site Song", Tja = Encoding.UTF8.GetBytes(OnlineFixture.SimpleTja("Oni", 1, 240)), Audio = File.ReadAllBytes("Assets/OurTaiko/DefaultSkin/Sounds/don.ogg"), Difficulties = new List<(string, int, string)> { ("Oni", 8, "") } };
-            fixture.Charts.Add(chart);
-            JObject Course(string id, string code, int rank) => new JObject
-            {
-                ["format"] = 1, ["id"] = id, ["title"] = new JObject { ["ja"] = id }, ["color"] = 2, ["code"] = code, ["exams"] = new JArray(),
-                ["songs"] = new JArray(new JObject { ["chart"] = new JObject { ["source"] = "official", ["id"] = chart.Id, ["course"] = "Oni", ["side"] = "single" }, ["title"] = "Site Song", ["available"] = true }),
-                ["rewards"] = new JObject { ["dan"] = rank },
-            };
-            JObject Pack(string id, bool formal, params JObject[] dans) => new JObject
-                { ["id"] = id, ["title"] = new JObject { ["en"] = id }, ["description"] = new JObject(), ["formal"] = formal, ["dans"] = new JArray(dans) };
-            fixture.DanPacks = new JArray(
-                Pack("Fan Pack", false, Course("fan", "FAN001", 8), Course("shared", "SHARED", 11)),
+            UseSite(Pack("Fan Pack", false, Course("fan", "FAN001", 8), Course("shared", "SHARED", 11)),
                 Pack("Formal 2026", true, Course("kyu", "KYU001", 6), Course("shared", "SHARED", 11)));
             fixture.UnlistedDans = new JArray(Course("hidden", "ABC123", 24));
-            TestData.UseServers();
-            OnlineManager.Instance.UseUnsavedSite(TestData.OnlineCache, fixture.BaseUrl,
-                ("Fanmade", "https://fanmade.example", "fanmade"), ("Database", "https://database.example", "official"));
-            var input = InputSystem.settings;
-            originalBackground = input.backgroundBehavior;
-            originalEditorBehavior = input.editorInputBehaviorInPlayMode;
-            input.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
-            input.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
-            keyboard = InputSystem.AddDevice<Keyboard>("DanKeyboard");
-            keyboard.MakeCurrent();
 
             // The screen is up before the site has answered: the local courses, until the packs come.
             yield return SceneManager.LoadSceneAsync(SceneSwitcher.DanSelectScene);
@@ -191,7 +169,7 @@ namespace OurTaiko.Tests
             yield return WaitUntil(() => scene.IntroDone && !SceneSwitcher.Instance.IsInputBlocked, 15, "The doors never opened.");
             Assert.That(scene.Shelf.Current.IsLocal, Is.True);
             yield return TestData.Connect();
-            yield return null;
+            yield return WaitUntil(() => !scene.Shelf.Current.IsLocal, 5, "The site's packs never came.");
             Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"), "The formal one, though a fan pack is listed before it.");
             Assert.That(scene.Courses.Select(c => c.Course.Id), Is.EqualTo(new[] { "kyu", "shared", DanPackShelf.MoreId }));
             Assert.That(scene.Courses[0].Error, Is.Null);
@@ -286,6 +264,78 @@ namespace OurTaiko.Tests
             scene = Object.FindAnyObjectByType<DanSelectScene>();
             Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"));
             Assert.That(scene.Courses[scene.Flow.Selected].Course.Id, Is.EqualTo("hidden"));
+        }
+
+        /// <summary>
+        /// The packs could not be had with the song lists: the screen asks again as it opens, says so
+        /// when that fails too, and each time the pack list is opened tries once more.
+        /// </summary>
+        [UnityTest]
+        public IEnumerator PacksThatCouldNotBeReadAreAskedForAgain()
+        {
+            const string route = "/api/v2/game/dans";
+            int Asked() => fixture.Requests.Count(r => r == "GET " + route);
+            UseSite(Pack("Formal 2026", true, Course("kyu", "KYU001", 6)));
+            fixture.Fail[route] = 500;
+            var client = OnlineManager.Instance.Client;
+            yield return TestData.Connect();
+            yield return WaitUntil(() => client.DanPacksNow == OnlineClient.DanPacksState.Failed, 5, "The first request.");
+            Assert.That(Asked(), Is.EqualTo(1));
+
+            yield return SceneManager.LoadSceneAsync(SceneSwitcher.DanSelectScene);
+            yield return null;
+            var scene = Object.FindAnyObjectByType<DanSelectScene>();
+            yield return WaitUntil(() => scene.IntroDone && !SceneSwitcher.Instance.IsInputBlocked && client.DanPacksNow == OnlineClient.DanPacksState.Failed, 15, "The doors never opened.");
+            Assert.That(Asked(), Is.EqualTo(2), "Once as the screen opens, not over and over.");
+            Assert.That(scene.Shelf.Current.IsLocal, Is.True);
+            yield return Hit(Key.D);
+            yield return null;
+            Assert.That(scene.Courses[scene.Flow.Selected].IsMore, Is.True);
+            Assert.That(scene.view.error.text, Is.EqualTo(L10n.Get("Dan", "select.failed")));
+
+            fixture.Fail.TryRemove(route, out _);
+            yield return Hit(Key.F);
+            Assert.That(scene.Board.IsOpen, Is.True);
+            yield return WaitUntil(() => scene.Board.Packs.Count == 2, 5, "The packs never joined the list that is open.");
+            Assert.That(Asked(), Is.EqualTo(3));
+            Assert.That(scene.Board.Note, Is.Empty);
+            Assert.That(scene.Board.Focus, Is.EqualTo(1), "Still on the local courses, now after the site's pack.");
+            yield return Hit(Key.D);
+            yield return Hit(Key.F);
+            Assert.That(scene.Shelf.Current.Id, Is.EqualTo("Formal 2026"));
+        }
+
+        static JObject Course(string id, string code, int rank) => new JObject
+        {
+            ["format"] = 1, ["id"] = id, ["title"] = new JObject { ["ja"] = id }, ["color"] = 2, ["code"] = code, ["exams"] = new JArray(),
+            ["songs"] = new JArray(new JObject { ["chart"] = new JObject { ["source"] = "official", ["id"] = SongId, ["course"] = "Oni", ["side"] = "single" }, ["title"] = "Site Song", ["available"] = true }),
+            ["rewards"] = new JObject { ["dan"] = rank },
+        };
+
+        static JObject Pack(string id, bool formal, params JObject[] dans) => new JObject
+            { ["id"] = id, ["title"] = new JObject { ["en"] = id }, ["description"] = new JObject(), ["formal"] = formal, ["dans"] = new JArray(dans) };
+
+        const string SongId = "0123456789abcdef0123456789abcdef";
+
+        /// <summary>The fixture as the site, not yet connected, with one song and these packs; and a keyboard to play on.</summary>
+        void UseSite(params JObject[] packs)
+        {
+            fixture = new OnlineFixture { SiteSources = new[] { "fanmade", "official" }, DanPacks = new JArray(packs) };
+            fixture.Charts.Add(new OnlineFixture.Chart
+            {
+                Id = SongId, Title = "Site Song", Tja = Encoding.UTF8.GetBytes(OnlineFixture.SimpleTja("Oni", 1, 240)),
+                Audio = File.ReadAllBytes("Assets/OurTaiko/DefaultSkin/Sounds/don.ogg"), Difficulties = new List<(string, int, string)> { ("Oni", 8, "") },
+            });
+            TestData.UseServers();
+            OnlineManager.Instance.UseUnsavedSite(TestData.OnlineCache, fixture.BaseUrl,
+                ("Fanmade", "https://fanmade.example", "fanmade"), ("Database", "https://database.example", "official"));
+            var input = InputSystem.settings;
+            originalBackground = input.backgroundBehavior;
+            originalEditorBehavior = input.editorInputBehaviorInPlayMode;
+            input.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+            input.editorInputBehaviorInPlayMode = InputSettings.EditorInputBehaviorInPlayMode.AllDeviceInputAlwaysGoesToGameView;
+            keyboard = InputSystem.AddDevice<Keyboard>("DanKeyboard");
+            keyboard.MakeCurrent();
         }
 
         /// <summary>A key pressed for a few frames, then let go.</summary>

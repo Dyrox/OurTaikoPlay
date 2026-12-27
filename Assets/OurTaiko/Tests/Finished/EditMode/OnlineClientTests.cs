@@ -610,6 +610,8 @@ namespace OurTaiko.Tests
 
             var failures = Run(() => client.LoadSiteAsync(site));
             Assert.That(failures, Is.All.Null);
+            // The packs are asked for in the background.
+            Assert.That(System.Threading.SpinWait.SpinUntil(() => client.DanPacksNow != OnlineClient.DanPacksState.Loading, 5000), Is.True);
             Assert.That(fixture.Requests, Is.EquivalentTo(new[] { "GET /api/v2/game/sources", "GET /api/v2/game/dans" }), "Both song lists in one request, and the site's 段位 packs.");
             foreach (var e in site)
             {

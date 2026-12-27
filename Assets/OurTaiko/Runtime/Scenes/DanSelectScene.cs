@@ -100,6 +100,8 @@ namespace OurTaiko
         string lookupCode;
         /// <summary>The site's answer the shelf was built from, and whether the player has done anything on it yet.</summary>
         JArray shownPacks;
+        /// <summary>What was last known of the site's packs when 「更多」 and the pack list were written.</summary>
+        Online.OnlineClient.DanPacksState shownState;
         bool touched;
         /// <summary>
         /// ribbonFrom/To: the first course shown (fractional while the ribbon scrolls); dropFrom: the
@@ -126,6 +128,8 @@ namespace OurTaiko
             FullIntro = switcher.FromScene == SceneSwitcher.EntryScene;
             if (FullIntro) byCode.Clear();
             Load();
+            AskForPacks();
+            shownState = PacksState;
             // Back from a course: its pack and chip again.
             bool back = !FullIntro && switcher.SelectedDan != null;
             OpenRibbon(back ? Shelf.Return(switcher.SelectedDanPack, switcher.SelectedDan) : 0);
@@ -187,10 +191,37 @@ namespace OurTaiko
             }
         }
 
+        Online.OnlineClient.DanPacksState PacksState => Online.OnlineManager.EnsureInstance().Client?.DanPacksNow ?? Online.OnlineClient.DanPacksState.None;
+
         /// <summary>
-        /// The site's packs can arrive, or change, while the screen is up (the song lists are read again
-        /// when an account signs in). They are put on the shelf once their songs are in as well: the
-        /// player stays on the course they are on, or, having done nothing yet, gets the newest formal pack.
+        /// Asks the site for its packs when there are none though it is connected: the request made with
+        /// the song lists failed. TakeNewPacks puts them on the shelf.
+        /// </summary>
+        void AskForPacks()
+        {
+            var client = Online.OnlineManager.EnsureInstance().Client;
+            if (client != null && client.DanPacks == null) _ = client.LoadDanPacksAsync();
+        }
+
+        /// <summary>「更多」 and the pack list say how it stands with the site's packs, as that changes.</summary>
+        void ShowPacksState()
+        {
+            Board.Note = PacksState switch
+            {
+                Online.OnlineClient.DanPacksState.Loading => L10n.Get("Dan", "pack.loading"),
+                Online.OnlineClient.DanPacksState.Failed => L10n.Get("Dan", "pack.failed"),
+                _ => "",
+            };
+            if (PacksState == shownState) return;
+            shownState = PacksState;
+            if (Courses[Flow.Selected].IsMore) shownCourse = -1;
+        }
+
+        /// <summary>
+        /// The site's packs can arrive, or change, while the screen is up: nothing waits for them when the
+        /// song lists are read, and they are asked for again here (AskForPacks). They are put on the shelf
+        /// once their songs are in as well: the player stays on the course they are on, or, having done
+        /// nothing yet, gets the newest formal pack.
         /// </summary>
         void TakeNewPacks()
         {
@@ -259,7 +290,7 @@ namespace OurTaiko
         {
             double now = Now;
             ShowIntro(now);
-            if (!HasLeft) TakeNewPacks();
+            if (!HasLeft) { TakeNewPacks(); ShowPacksState(); }
             if (!switcher.IsInputBlocked && !HasLeft && IntroDone) HandleInput(now);
             Show(now);
         }
@@ -452,12 +483,17 @@ namespace OurTaiko
 
         // ---------------------------------------------------------------- the pack list, and a course by its code
 
-        /// <summary>The pack list over the ribbon: a don on 「更多」, or a tap on the pack's name.</summary>
+        /// <summary>
+        /// The pack list over the ribbon: a don on 「更多」, or a tap on the pack's name. Packs that could
+        /// not be had are asked for again.
+        /// </summary>
         public void OpenBoard()
         {
             if (switcher.IsInputBlocked || HasLeft || !IntroDone || Board.IsOpen || Flow.State != DanSelectFlow.Phase.Browsing) return;
             touched = true;
             Play(sfx, don, true);
+            AskForPacks();
+            ShowPacksState();
             Board.Open(Shelf.Packs, Shelf.Current, language);
         }
 
@@ -668,7 +704,7 @@ namespace OurTaiko
                 foreach (var row in view.songs) row.root.gameObject.SetActive(false);
                 view.exams.gameObject.SetActive(false);
                 view.error.gameObject.SetActive(true);
-                view.error.text = L10n.Get("Dan", Shelf.Packs.Count > 0 ? "select.moreHint" : "select.empty");
+                view.error.text = L10n.Get("Dan", MoreText());
                 return;
             }
             DanPlateText.Write(view.horiName, course.Title(language), DanPlateText.PlateLinePitch);
@@ -683,6 +719,18 @@ namespace OurTaiko
             view.error.text = entry.Error ?? "";
             view.exams.gameObject.SetActive(entry.IsPlayable);
             if (entry.IsPlayable) ShowExams(course, DanRecordStore.Shared != null ? DanRecordStore.Shared.ExamBests(entry) : null);
+        }
+
+        /// <summary>The text (Dan) 「更多」 shows: what it opens, or why the site's packs are not there.</summary>
+        string MoreText()
+        {
+            switch (PacksState)
+            {
+                case Online.OnlineClient.DanPacksState.Loading: return "select.loading";
+                case Online.OnlineClient.DanPacksState.Failed: return "select.failed";
+            }
+            if (Shelf.Packs.Count > 0) return "select.moreHint";
+            return Online.OnlineManager.EnsureInstance().Client?.DanPacks != null ? "select.none" : "select.empty";
         }
 
         void ShowSong(DanSelectView.SongRowView row, int index, DanSongRef reference, DanResolvedSong resolved)
