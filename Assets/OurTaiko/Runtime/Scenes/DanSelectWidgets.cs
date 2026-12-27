@@ -120,6 +120,8 @@ namespace OurTaiko
         public const float ChipFontSize = 43, ChipFontMin = 10, ChipTextTop = 72, ChipTextHeight = 112;
         /// <summary>The distance between two lines' baselines, in em (Write).</summary>
         public const float PlateLinePitch = 1.35f, ChipLinePitch = 1.07f;
+        /// <summary>What WriteMore keeps clear either side: of the plate's wood, and of the chip's own face.</summary>
+        public const float PlateMoreMargin = 32, ChipMoreMargin = 14;
 
         /// <summary>A name's characters one per line.</summary>
         public static string Vertical(string name) => string.Join("\n", (name ?? "").Where(c => !char.IsWhiteSpace(c)).Select(c => c.ToString()));
@@ -134,7 +136,19 @@ namespace OurTaiko
             string stacked = Vertical(name);
             var face = UiFonts.FaceFor(stacked).font.faceInfo;
             text.lineSpacing = (pitch - face.lineHeight / face.pointSize) * 100;
+            text.margin = Vector4.zero;
             if (text.text != stacked) text.text = stacked;
+        }
+
+        /// <summary>
+        /// 「更多」, stacked as the names are; in Latin letters, a word of thin small ones that way, it is
+        /// written across instead, as large as fits between `margin` px either side.
+        /// </summary>
+        public static void WriteMore(TMP_Text text, string label, float pitch, float margin)
+        {
+            if (label.Any(c => c > 127)) { Write(text, label, pitch); return; }
+            text.margin = new Vector4(margin, 0, margin, 0);
+            if (text.text != label) text.text = label;
         }
 
         /// <summary>A name written top to bottom in the plate, as large as fits its height.</summary>

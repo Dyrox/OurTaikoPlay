@@ -1,8 +1,8 @@
 key,en,ja,zh-Hans,comment
 select.more,More,もっと,更多,"Dan-i Dojo select: the plaque that ends the ribbon and opens the list of dan packs; written top to bottom on its chip and plate"
-select.moreHint,Choose another dan pack or enter a dan code.\nHit Don to open the list,ほかの段位パックを選んだり、段位コードを入力したりできます。\nドンで一覧を開く,可以选择其他段位包，或输入段位代码。\n敲击咚打开列表,Dan-i Dojo select: shown on the More plate instead of songs
+select.moreHint,Choose another dan pack or enter a dan code.\nHit Don to open the list.,ほかの段位パックを選んだり、段位コードを入力したりできます。\nドンで一覧を開きます。,可以选择其他段位包，或输入段位代码。\n敲击咚打开列表。,Dan-i Dojo select: shown on the More plate instead of songs
 select.best,Best,自己ベスト,个人最佳,Dan-i Dojo select: small label under each exam condition before the player's best value
-select.empty,"No dan packs yet\nConnect to the server, or put .otdan.json files in Dan/ in a song folder.\nHit Don to enter a dan code",段位パックがありません\nサーバーに接続するか、曲フォルダの Dan/ に .otdan.json を置いてください。\nドンで段位コードを入力,还没有段位包\n请连接服务器，或把 .otdan.json 放进歌曲文件夹的 Dan/ 中。\n敲击咚可以输入段位代码,Dan-i Dojo select: shown on the More plate instead of select.moreHint when there is no pack at all
+select.empty,"No dan packs yet.\nConnect to the server, or put .otdan.json files in Dan/ in a song folder.\nHit Don to enter a dan code.",段位パックがありません。\nサーバーに接続するか、曲フォルダの Dan/ に .otdan.json を置いてください。\nドンで段位コードを入力できます。,还没有段位包。\n请连接服务器，或把 .otdan.json 放进歌曲文件夹的 Dan/ 中。\n敲击咚可以输入段位代码。,Dan-i Dojo select: shown on the More plate instead of select.moreHint when there is no pack at all
 pack.local,Local,ローカル,本地,Dan-i Dojo select: name of the pack of local courses
 pack.caption,Dan Pack,段位パック,段位包,Dan-i Dojo select: small caption over the open pack's name in the corner; a tap opens the list
 pack.title,Dan Packs,段位パックを選ぶ,选择段位包,Dan pack list: title

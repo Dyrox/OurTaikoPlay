@@ -23,11 +23,11 @@ MonoBehaviour:
     m_Metadata:
       m_Items: []
   - m_Id: 326098947
-    m_Localized: 'No dan packs yet
+    m_Localized: 'No dan packs yet.
 
       Connect to the server, or put .otdan.json files in Dan/ in a song folder.
 
-      Hit Don to enter a dan code'
+      Hit Don to enter a dan code.'
     m_Metadata:
       m_Items: []
   - m_Id: 326098948
@@ -243,7 +243,7 @@ MonoBehaviour:
   - m_Id: 16608951754809344
     m_Localized: 'Choose another dan pack or enter a dan code.
 
-      Hit Don to open the list'
+      Hit Don to open the list.'
     m_Metadata:
       m_Items: []
   - m_Id: 16608951754809345

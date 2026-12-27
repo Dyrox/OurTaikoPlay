@@ -432,6 +432,9 @@ namespace OurTaiko
                 text.alignment = TextAlignmentOptions.Center;
                 text.color = text == input.textComponent ? GlassPalette.Ink : new Color(GlassPalette.Muted.r, GlassPalette.Muted.g, GlassPalette.Muted.b, 0.45f);
                 UiFonts.Use(text, outlined: false);
+                // A code may hold both Z and 2, which look alike in the other faces.
+                UiFonts.Attach(text, TextScript.Latin);
+                text.UpdateMeshPadding();
             }
             if (input.placeholder is TextMeshProUGUI placeholder) placeholder.text = "ABC123";
             input.onValueChanged.AddListener(v => { string up = v.ToUpperInvariant(); if (up != v) input.text = up; });

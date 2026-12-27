@@ -37,6 +37,8 @@ namespace OurTaiko
         /// </summary>
         public const float RibbonLeft = 220, RibbonPitch = 68, ChipScale = 0.92f, SelectedDrop = 24;
         public const int RibbonChips = 20;
+        /// <summary>The middle of the details board's yellow box.</summary>
+        const float BoardCenterY = 617;
         /// <summary>The arrows stand ArrowOffset either side of the selected chip's centre.</summary>
         const float ArrowOffset = 55;
         /// <summary>Yellow board (animations 13–18): left/right/width over 116.67 ms, then top/height over 133.33 ms.</summary>
@@ -106,7 +108,7 @@ namespace OurTaiko
         double ribbonFrom, ribbonTo, ribbonMovedAt = double.NegativeInfinity, boardShownAt, introStartedAt = double.NaN;
         int dropFrom = -1;
         /// <summary>The cursor's and the arrows' saved heights (the chip's top, the chip's middle), unscaled.</summary>
-        float cursorY, arrowY;
+        float cursorY, arrowY, errorY;
         int shownCourse = -1;
         string language = "ja";
 
@@ -233,6 +235,7 @@ namespace OurTaiko
             view.confirm.gameObject.SetActive(false);
             cursorY = view.cursor.rectTransform.anchoredPosition.y;
             arrowY = view.arrowLeft.rectTransform.anchoredPosition.y;
+            errorY = view.error.rectTransform.anchoredPosition.y;
             var canvas = view.board.parent as RectTransform;
             // The chips name the rank in two big characters, stacked tightly as the arcade does.
             foreach (var chip in view.chips) DanPlateText.StyleChip(chip.name);
@@ -578,7 +581,8 @@ namespace OurTaiko
                 var entry = Courses[i];
                 chip.folder.sprite = view.folders[Mathf.Clamp(entry.Course.Color, 0, view.folders.Length - 1)];
                 chip.folder.color = entry.IsPlayable ? Color.white : new Color(0.45f, 0.45f, 0.45f, 1);
-                DanPlateText.Write(chip.name, ChipLabel(entry), DanPlateText.ChipLinePitch);
+                if (entry.IsMore) DanPlateText.WriteMore(chip.name, entry.Course.Title(language), DanPlateText.ChipLinePitch, DanPlateText.ChipMoreMargin);
+                else DanPlateText.Write(chip.name, ChipLabel(entry), DanPlateText.ChipLinePitch);
             }
             for (int i = used; i < view.chips.Length; i++) { view.chips[i].root.gameObject.SetActive(false); chipCourse[i] = -1; }
 
@@ -654,9 +658,11 @@ namespace OurTaiko
         {
             var course = entry.Course;
             view.frame.sprite = view.frames[Mathf.Clamp(course.Color, 0, view.frames.Length - 1)];
-            DanPlateText.Write(view.horiName, course.Title(language), DanPlateText.PlateLinePitch);
+            // What cannot be played says why under its songs; 「更多」, alone on the board, in its middle.
+            view.error.rectTransform.anchoredPosition = new Vector2(view.error.rectTransform.anchoredPosition.x, entry.IsMore ? -BoardCenterY : errorY);
             if (entry.IsMore)
             {
+                DanPlateText.WriteMore(view.horiName, course.Title(language), DanPlateText.PlateLinePitch, DanPlateText.PlateMoreMargin);
                 // No songs or exams: the hint where the course list would be.
                 foreach (var row in view.songs) row.root.gameObject.SetActive(false);
                 view.exams.gameObject.SetActive(false);
@@ -664,6 +670,7 @@ namespace OurTaiko
                 view.error.text = L10n.Get("Dan", Shelf.Packs.Count > 0 ? "select.moreHint" : "select.empty");
                 return;
             }
+            DanPlateText.Write(view.horiName, course.Title(language), DanPlateText.PlateLinePitch);
             for (int i = 0; i < view.songs.Length; i++)
             {
                 var row = view.songs[i];
